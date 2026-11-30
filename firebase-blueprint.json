@@ -1,0 +1,788 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "itadmin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator grant record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "HotelMeta": {
+      "title": "HotelMeta",
+      "description": "Workspace initialization and catalog hydration state.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "catalogHydrated": {
+          "type": "boolean"
+        },
+        "demoPurgedV2": {
+          "type": "boolean"
+        },
+        "hotelName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "catalogHydrated", "hotelName", "createdAt", "updatedAt"]
+    },
+    "SystemUser": {
+      "title": "SystemUser",
+      "description": "Hotel staff RBAC directory entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amharicName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "itadmin"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "name", "amharicName", "email", "phone", "role", "active", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Categorized hotel inventory item with WAC and FIFO cost layers.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "amharicName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "enum": ["food_kitchen", "beverages_bar", "housekeeping", "fixed_assets"]
+        },
+        "subCategory": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "brandOrLocation": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "stockInUnit": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lifespan": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "assetStatus": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "minThreshold": {
+          "type": "number"
+        },
+        "wacCost": {
+          "type": "number"
+        },
+        "layers": {
+          "type": "array"
+        },
+        "lastUpdated": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "sku", "name", "amharicName", "category", "unit", "quantity", "minThreshold", "wacCost", "layers", "lastUpdated", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable Stock-In, Stock-Out, and Wastage log.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "type": {
+          "type": "string",
+          "enum": ["stock_in", "stock_out", "wastage"]
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unitPrice": {
+          "type": "number"
+        },
+        "totalValue": {
+          "type": "number"
+        },
+        "supplierName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "staffName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "wastageReason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "recordedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "date", "type", "itemId", "itemName", "unit", "quantity", "unitPrice", "totalValue", "recordedBy", "createdAt"]
+    },
+    "StockRequisition": {
+      "title": "StockRequisition",
+      "description": "Departmental stock requisition submitted by Bar Man / Staff to Store Keeper.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "estimatedValue": {
+          "type": "number"
+        },
+        "department": {
+          "type": "string",
+          "enum": ["Kitchen", "Bar", "Cleaning & Facility", "Maintenance"]
+        },
+        "requestedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "requestedRole": {
+          "type": "string",
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "itadmin"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Issued", "Rejected"]
+        },
+        "handledBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "handledDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "date", "itemId", "itemName", "unit", "quantity", "estimatedValue", "department", "requestedBy", "requestedRole", "status", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Hotel staff member payroll and bank/Telebirr profile.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amharicName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "roleTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "department": {
+          "type": "string",
+          "enum": ["Management", "Kitchen", "Bar & Restaurant", "Finance & Store", "Cleaning & Facility", "Security", "IT & Admin"]
+        },
+        "basicSalary": {
+          "type": "number"
+        },
+        "transportAllowance": {
+          "type": "number"
+        },
+        "positionAllowance": {
+          "type": "number"
+        },
+        "bankOrTelebirr": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "hireDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "On Leave", "Terminated"]
+        },
+        "pensionExempt": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "employeeCode", "name", "amharicName", "roleTitle", "department", "basicSalary", "transportAllowance", "positionAllowance", "bankOrTelebirr", "hireDate", "status", "createdAt", "updatedAt"]
+    },
+    "StaffLoan": {
+      "title": "StaffLoan",
+      "description": "Employee loan or salary advance with automated installment tracking.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Loan", "Salary Advance"]
+        },
+        "principalAmount": {
+          "type": "number"
+        },
+        "monthlyInstallment": {
+          "type": "number"
+        },
+        "remainingBalance": {
+          "type": "number"
+        },
+        "issuedDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 250
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Paid Off"]
+        },
+        "installmentsPaid": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "employeeId", "employeeName", "type", "principalAmount", "monthlyInstallment", "remainingBalance", "issuedDate", "reason", "status", "installmentsPaid", "createdAt", "updatedAt"]
+    },
+    "PayrollRun": {
+      "title": "PayrollRun",
+      "description": "Finalized monthly Ethiopian payroll run.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthKey": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "monthLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "processedDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "processedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "totalGross": {
+          "type": "number"
+        },
+        "totalTax": {
+          "type": "number"
+        },
+        "totalEmployeePension": {
+          "type": "number"
+        },
+        "totalEmployerPension": {
+          "type": "number"
+        },
+        "totalLoanDeductions": {
+          "type": "number"
+        },
+        "totalNetPay": {
+          "type": "number"
+        },
+        "lines": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "monthKey", "monthLabel", "processedDate", "processedBy", "totalGross", "totalTax", "totalEmployeePension", "totalEmployerPension", "totalLoanDeductions", "totalNetPay", "lines", "createdAt"]
+    },
+    "FinancialTransaction": {
+      "title": "FinancialTransaction",
+      "description": "Hotel income sale or expense voucher in ETB.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "type": {
+          "type": "string",
+          "enum": ["income", "expense"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "amount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Cash", "Bank Transfer", "Telebirr", "CBE Birr", "POS"]
+        },
+        "referenceNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Approved", "Pending", "Rejected"]
+        },
+        "recordedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "approvedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "date", "type", "category", "description", "amount", "paymentMethod", "referenceNo", "status", "recordedBy", "createdAt", "updatedAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable hotel system audit event.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "userRole": {
+          "type": "string",
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "itadmin"]
+        },
+        "module": {
+          "type": "string",
+          "enum": ["Inventory", "Payroll", "Loans", "Finance", "Workflow", "System"]
+        },
+        "action": {
+          "type": "string",
+          "enum": ["CREATE", "UPDATE", "DELETE", "APPROVE", "REJECT", "PAYROLL_RUN", "BACKUP_RESTORE"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "timestamp", "userName", "userRole", "module", "action", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user account and assigned RBAC role."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin privileges registry."
+    },
+    "/hotel_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/HotelMeta" },
+      "description": "Hotel workspace metadata and catalog hydration status."
+    },
+    "/system_users/{systemUserId}": {
+      "schema": { "$ref": "#/entities/SystemUser" },
+      "description": "Hotel staff RBAC profiles."
+    },
+    "/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Hotel stock and fixed asset items."
+    },
+    "/movements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Stock-In, Stock-Out, and Wastage records."
+    },
+    "/requisitions/{requisitionId}": {
+      "schema": { "$ref": "#/entities/StockRequisition" },
+      "description": "Stock requisitions across departments."
+    },
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Employee directory and salary records."
+    },
+    "/loans/{loanId}": {
+      "schema": { "$ref": "#/entities/StaffLoan" },
+      "description": "Staff loans and salary advances."
+    },
+    "/payroll_runs/{runId}": {
+      "schema": { "$ref": "#/entities/PayrollRun" },
+      "description": "Monthly payroll run summaries and lines."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/FinancialTransaction" },
+      "description": "Income and expense ledger entries."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable operational audit log."
+    }
+  }
+}
