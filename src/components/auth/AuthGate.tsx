@@ -25,6 +25,7 @@ interface AuthGateProps {
     username: string,
     password: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onGoogleSignIn: () => Promise<{ ok: boolean; error?: string }>;
   onSetupAdmin: (payload: {
     username: string;
     password: string;
@@ -47,6 +48,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onSignOut,
   needsAdminSetup = false,
   onPasswordLogin,
+  onGoogleSignIn,
   onSetupAdmin,
   onOpenPublicMenu,
 }) => {
@@ -81,6 +83,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setErrorMsg(res.error ?? 'Invalid username or password.');
     }
     setSigningIn(false);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setSigningIn(true);
+    try {
+      const result = await onGoogleSignIn();
+      if (!result.ok) setErrorMsg(result.error ?? 'Unable to sign in with Google.');
+    } catch {
+      setErrorMsg('Unable to sign in with Google. Please try again.');
+    } finally {
+      setSigningIn(false);
+    }
   };
 
   const handleAdminSetupSubmit = async (e: React.FormEvent) => {
@@ -199,6 +214,29 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           {activeError && (
             <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 break-words leading-relaxed">
               {activeError}
+            </div>
+          )}
+
+          {!(pendingUserEmail && onRetryWorkspace) && (
+            <div>
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignIn()}
+                disabled={signingIn}
+                className="flex min-h-11 w-full items-center justify-center gap-3 rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2"
+              >
+                <span aria-hidden="true" className="text-lg font-bold text-blue-600">G</span>
+                <span>
+                  {signingIn
+                    ? language === 'am' ? 'በመግባት ላይ...' : 'Signing in...'
+                    : language === 'am' ? 'በGoogle ይግቡ' : 'Continue with Google'}
+                </span>
+              </button>
+              <div className="mt-4 flex items-center gap-3 text-[11px] text-slate-400" aria-hidden="true">
+                <span className="h-px flex-1 bg-slate-200" />
+                <span>{language === 'am' ? 'ወይም' : 'or'}</span>
+                <span className="h-px flex-1 bg-slate-200" />
+              </div>
             </div>
           )}
 
@@ -404,6 +442,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </button>
             </form>
           )}
+
         </div>
       </div>
 
