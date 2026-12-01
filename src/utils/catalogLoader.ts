@@ -1,5 +1,269 @@
-import { InventoryItem } from '../types/hotel';
+import { InventoryItem, MenuCategory, OrderStation } from '../types/hotel';
 import { getTodayISO } from './ethiopianCalendar';
+
+export const STRICT_MENU_CATEGORIES: MenuCategory[] = [
+  'Non-Fasting & Meat Dishes',
+  'Butchery & Meat',
+  'Fasting Dishes',
+  'Beers',
+  'Spirits & Wines',
+  'Soft Drinks & Water',
+  'Coffee Only',
+];
+
+/**
+ * Maps legacy or arbitrary category names strictly into allowed menu categories.
+ */
+export function normalizeMenuCategory(
+  rawCategory: string,
+  name = '',
+  station: OrderStation = 'kitchen'
+): MenuCategory {
+  const cat = `${rawCategory}`.trim().toLowerCase();
+  const title = `${name}`.trim().toLowerCase();
+
+  if (
+    cat === 'beers' ||
+    cat === 'beer' ||
+    title.includes('beer') ||
+    title.includes('ቢራ') ||
+    title.includes('st. george') ||
+    title.includes('castel') ||
+    title.includes('habesha') ||
+    title.includes('walia') ||
+    title.includes('bedele') ||
+    title.includes('dashen') ||
+    title.includes('harar') ||
+    title.includes('meta') ||
+    title.includes('raya') ||
+    title.includes('zebidar') ||
+    title.includes('doppel') ||
+    title.includes("sen'q") ||
+    title.includes('heineken') ||
+    title.includes('amber')
+  ) {
+    return 'Beers';
+  }
+
+  if (
+    cat === 'spirits & wines' ||
+    cat.includes('wine') ||
+    cat.includes('spirit') ||
+    cat.includes('whisky') ||
+    title.includes('wine') ||
+    title.includes('ወይን') ||
+    title.includes('whisky') ||
+    title.includes('johnnie') ||
+    title.includes('chivas') ||
+    title.includes('jack daniel') ||
+    title.includes('jameson') ||
+    title.includes('absolut') ||
+    title.includes('gin') ||
+    title.includes('vodka') ||
+    title.includes('gouder') ||
+    title.includes('awash') ||
+    title.includes('acacia') ||
+    title.includes('rift valley')
+  ) {
+    return 'Spirits & Wines';
+  }
+
+  if (
+    station === 'jebena_buna' ||
+    cat === 'coffee only' ||
+    cat.includes('coffee') ||
+    cat.includes('jebena') ||
+    title.includes('coffee') ||
+    title.includes('bunna') ||
+    title.includes('buna') ||
+    title.includes('ቡና')
+  ) {
+    return 'Coffee Only';
+  }
+
+  if (
+    cat === 'soft drinks & water' ||
+    cat.includes('soft') ||
+    cat.includes('water') ||
+    title.includes('water') ||
+    title.includes('ውሃ') ||
+    title.includes('ambo') ||
+    title.includes('coca') ||
+    title.includes('fanta') ||
+    title.includes('sprite') ||
+    title.includes('pepsi') ||
+    title.includes('mirinda') ||
+    title.includes('7up') ||
+    title.includes('soda') ||
+    title.includes('ለስላሳ')
+  ) {
+    return 'Soft Drinks & Water';
+  }
+
+  if (cat === 'beer & spirits') {
+    return 'Beers';
+  }
+
+  if (station === 'bar') {
+    return 'Soft Drinks & Water';
+  }
+
+  // Butchery & Meat explicit check (Kurt, Raw Meat, Kitfo, Dulet, Shekla Tibs, Dereq Tibs)
+  if (
+    cat === 'butchery & meat' ||
+    cat.includes('butcher') ||
+    cat.includes('ሉካንዳ') ||
+    cat.includes('ስጋ ቤት') ||
+    title.includes('kurt') ||
+    title.includes('tire siga') ||
+    title.includes('ቁርጥ') ||
+    title.includes('ጥሬ ስጋ') ||
+    title.includes('kitfo') ||
+    title.includes('ክትፎ') ||
+    title.includes('dulet') ||
+    title.includes('ዱለት')
+  ) {
+    return 'Butchery & Meat';
+  }
+
+  // Non-Fasting & Meat Dishes explicit check (check bozena / meat before shiro)
+  if (
+    cat === 'non-fasting & meat dishes' ||
+    cat.includes('non-fasting') ||
+    cat.includes('meat') ||
+    cat.includes('ፍስክ') ||
+    cat.includes('ስጋ') ||
+    title.includes('bozena') ||
+    title.includes('ቦዘና') ||
+    title.includes('tibs') ||
+    title.includes('ጥብስ') ||
+    title.includes('fish') ||
+    title.includes('tilapia') ||
+    title.includes('አሳ') ||
+    title.includes('chicken') ||
+    title.includes('doro') ||
+    title.includes('ዶሮ') ||
+    title.includes('egg') ||
+    title.includes('እንቁላል') ||
+    title.includes('club sandwich') ||
+    title.includes('ክለብ ሳንድዊች')
+  ) {
+    return 'Non-Fasting & Meat Dishes';
+  }
+
+  // Fasting Dishes check
+  if (
+    cat === 'fasting dishes' ||
+    cat.includes('fasting') ||
+    cat.includes('ፆም') ||
+    cat.includes('ጾም') ||
+    title.includes('fasting') ||
+    title.includes('ፆም') ||
+    title.includes('ጾም') ||
+    title.includes('beyaynetu') ||
+    title.includes('በያይነቱ') ||
+    title.includes('shiro') ||
+    title.includes('ሽሮ') ||
+    title.includes('tegamino') ||
+    title.includes('ተጋሚኖ') ||
+    title.includes('misir') ||
+    title.includes('ምስር') ||
+    title.includes('kik') ||
+    title.includes('ክክ') ||
+    title.includes('gomen') ||
+    title.includes('ጎመን') ||
+    title.includes('pasta') ||
+    title.includes('macaroni') ||
+    title.includes('ፓስታ') ||
+    title.includes('ማካሮኒ')
+  ) {
+    return 'Fasting Dishes';
+  }
+
+  return 'Non-Fasting & Meat Dishes';
+}
+
+/**
+ * Strictly excludes Tea, Espresso, Macchiato, Coffee with Milk, plain Milk, Hot Chocolate, Juices,
+ * and Room/Hall rentals from QR/POS menus (ONLY Jebena Buna is allowed for hot drinks).
+ */
+export function isExcludedMenuItem(
+  name: string,
+  amharicName = '',
+  category = ''
+): boolean {
+  const en = `${name}`.trim().toLowerCase();
+  const am = `${amharicName}`.trim().toLowerCase();
+  const cat = `${category}`.trim().toLowerCase();
+  const combined = `${en} ${am} ${cat}`;
+
+  // Hall & guest room exclusions
+  if (
+    combined.includes('banquet') ||
+    combined.includes('conference') ||
+    combined.includes('meeting hall') ||
+    combined.includes('guest room') ||
+    combined.includes('bedding') ||
+    combined.includes('mattress') ||
+    combined.includes('አልጋ') ||
+    combined.includes('ስብሰባ') ||
+    combined.includes('የመኝታ')
+  ) {
+    return true;
+  }
+
+  // Hot drinks other than Jebena Buna (exclude Espresso, Macchiato, Cappuccino, Latte, Tea, Hot Chocolate, Milk)
+  if (
+    combined.includes('espresso') ||
+    combined.includes('ኤስፕሬሶ') ||
+    combined.includes('macchiato') ||
+    combined.includes('ማኪያቶ') ||
+    combined.includes('cappuccino') ||
+    combined.includes('latte') ||
+    combined.includes('coffee with milk') ||
+    combined.includes('ቡና በወተት') ||
+    /\btea\b/.test(combined) ||
+    combined.includes('spiced tea') ||
+    combined.includes('green tea') ||
+    combined.includes('black tea') ||
+    combined.includes('herbal tea') ||
+    combined.includes('ሻይ') ||
+    combined.includes('hot chocolate') ||
+    combined.includes('chocolate drink') ||
+    combined.includes('cocoa') ||
+    combined.includes('ሆት ቸኮሌት') ||
+    combined.includes('ቸኮሌት')
+  ) {
+    return true;
+  }
+
+  // Juice exclusions
+  if (
+    combined.includes('juice') ||
+    combined.includes('spris') ||
+    combined.includes('ጁስ') ||
+    combined.includes('ስፕሪስ')
+  ) {
+    return true;
+  }
+
+  // Plain milk beverage exclusions
+  if (
+    en === 'milk' ||
+    am === 'ወተት' ||
+    combined.includes('milk only') ||
+    combined.includes('plain milk') ||
+    combined.includes('fresh milk') ||
+    combined.includes('hot milk') ||
+    combined.includes('warm milk') ||
+    combined.includes('glass of milk') ||
+    combined.includes('ትኩስ ወተት')
+  ) {
+    return true;
+  }
+
+  return false;
+}
 
 /**
  * RFC-4180 compliant CSV parser supporting quoted fields and escaped quotes ("").
@@ -71,22 +335,48 @@ function splitBilingualLabel(raw: string): { amharicName: string; name: string }
   return { amharicName: raw, name: raw };
 }
 
-function isExcludedHallOrRoomItem(rawName: string, locationOrDept: string): boolean {
-  const combined = `${rawName} ${locationOrDept}`.toLowerCase();
+/**
+ * Excludes Hall Rentals, Hotel Beds/Rooms, Juices, and non-Jebena hot drinks (Tea, Espresso, Macchiato, Hot Chocolate).
+ * Note: Butchery / Meat ingredients ARE included for Kitchen & Butchery Bonos.
+ */
+export function isExcludedCatalogItem(
+  rawName: string,
+  subCategory = '',
+  locationOrDept = ''
+): boolean {
+  const combined = `${rawName} ${subCategory} ${locationOrDept}`.toLowerCase();
   if (
     combined.includes('banquet') ||
-    combined.includes('conference chair') ||
+    combined.includes('conference') ||
+    combined.includes('meeting hall') ||
     combined.includes('stage table') ||
     combined.includes('podium') ||
     combined.includes('projector') ||
     combined.includes('guest room') ||
     combined.includes('bedding') ||
-    combined.includes('mattress')
+    combined.includes('mattress') ||
+    combined.includes('አልጋ') ||
+    combined.includes('ስብሰባ') ||
+    combined.includes('የመኝታ') ||
+    // Beverage exclusions (No juice, no tea, no espresso, no macchiato, no hot chocolate — Jebena Buna only)
+    combined.includes('juice') ||
+    combined.includes('spris') ||
+    combined.includes('ጁስ') ||
+    combined.includes('ስፕሪስ') ||
+    /\btea\b/.test(combined) ||
+    combined.includes('ሻይ') ||
+    combined.includes('espresso') ||
+    combined.includes('ኤስፕሬሶ') ||
+    combined.includes('macchiato') ||
+    combined.includes('ማኪያቶ') ||
+    combined.includes('hot chocolate') ||
+    combined.includes('ቸኮሌት') ||
+    combined.includes('cocoa')
   ) {
     return true;
   }
   const locLower = locationOrDept.toLowerCase();
-  return locLower.startsWith('event hall');
+  return locLower.startsWith('event hall') || locLower.includes('event hall / bar');
 }
 
 function cleanLocationLabel(raw: string): string {
@@ -116,7 +406,7 @@ export async function loadHotelCatalogFromCsvs(zeroStock = true): Promise<Invent
     const rows = parseCSV(await bevRes.text()).slice(1);
     rows.forEach((cols, idx) => {
       const [rawName = '', subCategory = '', brand = '', sellingUnit = 'Bottle', stockInUnit = 'Crate'] = cols;
-      if (!rawName) return;
+      if (!rawName || isExcludedCatalogItem(rawName, subCategory, brand)) return;
       const { amharicName, name } = splitBilingualLabel(rawName);
       items.push({
         id: `cat-bv-${idx + 1}`,
@@ -129,6 +419,8 @@ export async function loadHotelCatalogFromCsvs(zeroStock = true): Promise<Invent
         unit: stockInUnit.split('/')[0].trim() || 'Crate',
         stockInUnit: `${stockInUnit} · Sell: ${sellingUnit}`,
         quantity: zeroStock ? 0 : 0,
+        kitchenQty: 0,
+        barQty: 0,
         minThreshold: 5,
         wacCost: 0,
         layers: [],
@@ -141,7 +433,7 @@ export async function loadHotelCatalogFromCsvs(zeroStock = true): Promise<Invent
     const rows = parseCSV(await kitRes.text()).slice(1);
     rows.forEach((cols, idx) => {
       const [rawName = '', subCategory = '', issueUnit = 'Kg', stockInUnit = 'Kg', storage = 'Dry Store'] = cols;
-      if (!rawName) return;
+      if (!rawName || isExcludedCatalogItem(rawName, subCategory, storage)) return;
       const { amharicName, name } = splitBilingualLabel(rawName);
       items.push({
         id: `cat-fd-${idx + 1}`,
@@ -154,6 +446,8 @@ export async function loadHotelCatalogFromCsvs(zeroStock = true): Promise<Invent
         unit: issueUnit.split('/')[0].trim() || 'Kg',
         stockInUnit,
         quantity: 0,
+        kitchenQty: 0,
+        barQty: 0,
         minThreshold: 10,
         wacCost: 0,
         layers: [],
@@ -166,7 +460,7 @@ export async function loadHotelCatalogFromCsvs(zeroStock = true): Promise<Invent
     const rows = parseCSV(await conRes.text()).slice(1);
     rows.forEach((cols, idx) => {
       const [rawName = '', subCategory = '', issueUnit = 'Piece', stockInUnit = 'Pack', dept = 'Cleaning & Facility'] = cols;
-      if (!rawName || isExcludedHallOrRoomItem(rawName, dept)) return;
+      if (!rawName || isExcludedCatalogItem(rawName, subCategory, dept)) return;
       const { amharicName, name } = splitBilingualLabel(rawName);
       items.push({
         id: `cat-hk-${idx + 1}`,
@@ -179,6 +473,8 @@ export async function loadHotelCatalogFromCsvs(zeroStock = true): Promise<Invent
         unit: issueUnit.split('/')[0].trim() || 'Piece',
         stockInUnit,
         quantity: 0,
+        kitchenQty: 0,
+        barQty: 0,
         minThreshold: 10,
         wacCost: 0,
         layers: [],
@@ -194,12 +490,12 @@ export async function loadHotelCatalogFromCsvs(zeroStock = true): Promise<Invent
         assetCode = `FA-${idx + 1}`,
         rawName = '',
         subCategory = '',
-        location = 'Hotel',
+        location = 'Restaurant',
         unit = 'Piece',
         lifespan = '5-8 Years',
         status = 'Active',
       ] = cols;
-      if (!rawName || isExcludedHallOrRoomItem(rawName, location)) return;
+      if (!rawName || isExcludedCatalogItem(rawName, subCategory, location)) return;
       const { amharicName, name } = splitBilingualLabel(rawName);
       items.push({
         id: `cat-fa-${idx + 1}`,
@@ -213,6 +509,8 @@ export async function loadHotelCatalogFromCsvs(zeroStock = true): Promise<Invent
         lifespan,
         assetStatus: status,
         quantity: 0,
+        kitchenQty: 0,
+        barQty: 0,
         minThreshold: 1,
         wacCost: 0,
         layers: [],

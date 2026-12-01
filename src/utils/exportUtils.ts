@@ -69,7 +69,18 @@ export function parseDatabaseBackupJSON(rawText: string): HotelDatabase | null {
       Array.isArray(candidate.transactions) &&
       Array.isArray(candidate.users)
     ) {
-      return candidate as HotelDatabase;
+      return {
+        ...candidate,
+        tables: Array.isArray(candidate.tables) ? candidate.tables : [],
+        menuItems: Array.isArray(candidate.menuItems) ? candidate.menuItems : [],
+        orders: Array.isArray(candidate.orders) ? candidate.orders : [],
+        bills: Array.isArray(candidate.bills) ? candidate.bills : [],
+        requisitions: Array.isArray(candidate.requisitions) ? candidate.requisitions : [],
+        movements: Array.isArray(candidate.movements) ? candidate.movements : [],
+        loans: Array.isArray(candidate.loans) ? candidate.loans : [],
+        payrollRuns: Array.isArray(candidate.payrollRuns) ? candidate.payrollRuns : [],
+        auditLogs: Array.isArray(candidate.auditLogs) ? candidate.auditLogs : [],
+      } as HotelDatabase;
     }
     return null;
   } catch {

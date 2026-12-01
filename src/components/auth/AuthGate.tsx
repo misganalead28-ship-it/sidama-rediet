@@ -1,123 +1,426 @@
 import React, { useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
-import { Globe, Lock, MapPin, ShieldCheck } from 'lucide-react';
-import { auth, googleProvider } from '../../firebase';
+import {
+  Globe,
+  KeyRound,
+  Lock,
+  LogOut,
+  MapPin,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  User as UserIcon,
+} from 'lucide-react';
 import { Language } from '../../types/hotel';
+import { QrMenuModal } from '../menu/PublicQrMenu';
 
 interface AuthGateProps {
   language: Language;
   onToggleLanguage: () => void;
+  externalError?: string | null;
+  pendingUserEmail?: string | null;
+  onRetryWorkspace?: () => void;
+  onSignOut?: () => Promise<void>;
+  needsAdminSetup?: boolean;
+  onPasswordLogin: (
+    username: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onSetupAdmin: (payload: {
+    username: string;
+    password: string;
+    name?: string;
+    createStarterStaff?: boolean;
+    staffPassword?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onOpenPublicMenu?: () => void;
 }
 
-const BRAND_LOGO_URL = '/assets/aistudio/ChatGPT_Image_Nov_30__2026__08_02_46_AM_68c51c3d.png';
+const BRAND_LOGO_URL =
+  '/assets/aistudio/Sidama_Rediet__Culinary_Heritage_Emblem_a04ee9a4.png';
 
-export const AuthGate: React.FC<AuthGateProps> = ({ language, onToggleLanguage }) => {
+export const AuthGate: React.FC<AuthGateProps> = ({
+  language,
+  onToggleLanguage,
+  externalError,
+  pendingUserEmail,
+  onRetryWorkspace,
+  onSignOut,
+  needsAdminSetup = false,
+  onPasswordLogin,
+  onSetupAdmin,
+  onOpenPublicMenu,
+}) => {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
 
-  const handleGoogleSignIn = async () => {
+  // First-run Admin Setup state
+  const [setupUsername, setSetupUsername] = useState('admin');
+  const [setupFullName, setSetupFullName] = useState('Kidist Zenebe');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
+  const [createStarterStaff, setCreateStarterStaff] = useState(true);
+  const [staffPassword, setStaffPassword] = useState('');
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
-    setSigningIn(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to complete Google sign-in.';
-      setErrorMsg(msg);
-      setSigningIn(false);
+    if (!username.trim() || !password) {
+      setErrorMsg(
+        language === 'am'
+          ? 'እባክዎ የተጠቃሚ ስም እና ፓስወርድ ያስገቡ።'
+          : 'Please enter both username and password.'
+      );
+      return;
     }
+    setSigningIn(true);
+    const res = await onPasswordLogin(username.trim(), password);
+    if (!res.ok) {
+      setErrorMsg(res.error ?? 'Invalid username or password.');
+    }
+    setSigningIn(false);
   };
 
+  const handleAdminSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (setupUsername.trim().length < 3) {
+      setErrorMsg(
+        language === 'am'
+          ? 'የአድሚን የተጠቃሚ ስም ቢያንስ 3 ፊደላት መሆን አለበት።'
+          : 'Admin username must be at least 3 characters.'
+      );
+      return;
+    }
+    if (setupPassword.length < 6) {
+      setErrorMsg(
+        language === 'am'
+          ? 'የአድሚን ፓስወርድ ቢያንስ 6 ቁምፊዎች መሆን አለበት።'
+          : 'Admin password must be at least 6 characters.'
+      );
+      return;
+    }
+    if (setupPassword !== setupConfirmPassword) {
+      setErrorMsg(
+        language === 'am' ? 'ፓስወርዶቹ አይመሳሰሉም።' : 'Admin passwords do not match.'
+      );
+      return;
+    }
+    if (createStarterStaff && staffPassword.trim().length < 4) {
+      setErrorMsg(
+        language === 'am'
+          ? 'ለሰራተኞች የሚሰጠው መነሻ ፓስወርድ ቢያንስ 4 ቁምፊዎች መሆን አለበት።'
+          : 'Starter password for staff roles must be at least 4 characters.'
+      );
+      return;
+    }
+
+    setSigningIn(true);
+    const res = await onSetupAdmin({
+      username: setupUsername.trim().toLowerCase(),
+      name: setupFullName.trim() || 'Kidist Zenebe',
+      password: setupPassword,
+      createStarterStaff,
+      staffPassword: createStarterStaff ? staffPassword.trim() : undefined,
+    });
+    if (!res.ok) {
+      setErrorMsg(res.error ?? 'Failed to initialize admin account.');
+    }
+    setSigningIn(false);
+  };
+
+  const activeError = errorMsg ?? externalError ?? null;
+
   return (
-    <div className="min-h-screen bg-gradient-to-b from-red-50/60 via-white to-white flex flex-col justify-between p-4 sm:p-8 text-neutral-900">
-      <div className="flex items-center justify-between max-w-5xl w-full mx-auto">
-        <div className="text-xs font-bold tracking-wide text-red-800">
-          ሲዳማ ረድኤት ሆቴል | Sidama Rediet Hotel
+    <div className="min-h-screen bg-slate-950 flex flex-col justify-between p-4 sm:p-8 text-slate-900">
+      <div className="flex items-center justify-between max-w-5xl w-full mx-auto gap-3">
+        <div className="text-xs sm:text-sm font-bold tracking-wide text-amber-400 truncate">
+          ሲዳማ ረድኤት ሆቴል · Sidama Rediet Hotel
         </div>
-        <button
-          type="button"
-          onClick={onToggleLanguage}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md transition-colors cursor-pointer shadow-xs"
-        >
-          <Globe className="w-3.5 h-3.5 text-white" />
-          <span>{language === 'en' ? 'አማርኛ' : 'English'}</span>
-        </button>
-      </div>
-
-      <div className="max-w-md w-full mx-auto bg-white border border-red-200 rounded-2xl overflow-hidden shadow-lg">
-        <div className="h-1.5 w-full bg-red-700" />
-        <div className="bg-black px-6 pt-6 pb-4 flex flex-col items-center border-b border-red-200">
-          <img
-            src={BRAND_LOGO_URL}
-            alt="Sidama Rediet Hotel"
-            className="w-56 h-36 object-contain"
-          />
-        </div>
-
-        <div className="p-6 sm:p-7 space-y-5 bg-white text-neutral-900">
-          <div className="space-y-1.5 text-center">
-            <div className="text-xs font-bold tracking-wide text-red-700 uppercase">
-              ሲዳማ ረድኤት ሆቴል · Sidama Rediet Hotel
-            </div>
-            <h1 className="text-xl font-bold tracking-tight text-neutral-950">
-              {language === 'am' ? 'የሆቴል አስተዳደር ስርዓት መግቢያ' : 'Hotel Operations Portal'}
-            </h1>
-            <p className="text-xs text-neutral-500 flex items-center justify-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-red-700 shrink-0" />
-              <span>
-                {language === 'am'
-                  ? 'አለታ ወንዶ፣ ሲዳማ ክልል · ባለቤት፡ ቅድስት ዘነበ'
-                  : 'Aleta Wondo, Sidama · Owner: Kidist Zenebe'}
-              </span>
-            </p>
-          </div>
-
-          <div className="p-3.5 rounded-lg bg-red-50/70 border border-red-100 space-y-1.5 text-xs text-neutral-600">
-            <div className="flex items-center gap-2 font-semibold text-red-900">
-              <ShieldCheck className="w-4 h-4 text-red-700 shrink-0" />
-              <span>
-                {language === 'am'
-                  ? 'ከFirebase Cloud Firestore ጋር የተገናኘ'
-                  : 'Secured with Cloud Firestore'}
-              </span>
-            </div>
-            <p className="leading-relaxed">
-              {language === 'am'
-                ? 'የእቃ ክምችት፣ የሰራተኛ አስተዳደር፣ የገቢና ወጪ መዝገቦች በተጠበቀ ሁኔታ በቀጥታ ይቀመጣሉ።'
-                : 'Sign in with your verified Google account to manage inventory, staff payroll, requisitions, and financial ledgers.'}
-            </p>
-          </div>
-
-          {errorMsg && (
-            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
-              {errorMsg}
-            </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenPublicMenu && (
+            <button
+              type="button"
+              onClick={() => setQrModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5 text-amber-400" />
+              <span>{language === 'am' ? 'ዲጂታል QR ሜኑ' : 'Digital QR Menu'}</span>
+            </button>
           )}
-
           <button
             type="button"
-            onClick={handleGoogleSignIn}
-            disabled={signingIn}
-            className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 text-sm font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer shadow-xs"
+            onClick={onToggleLanguage}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors whitespace-nowrap cursor-pointer shadow-xs"
           >
-            <Lock className="w-4 h-4 text-white" />
-            <span>
-              {signingIn
-                ? language === 'am'
-                  ? 'በመግባት ላይ...'
-                  : 'Signing in...'
-                : language === 'am'
-                ? 'በGoogle ይግቡ (Sign in with Google)'
-                : 'Sign in with Google'}
-            </span>
+            <Globe className="w-3.5 h-3.5 text-slate-950" />
+            <span>{language === 'en' ? 'አማርኛ' : 'English'}</span>
           </button>
         </div>
       </div>
 
-      <div className="text-center text-[11px] text-neutral-500">
-        {language === 'am'
-          ? 'ሲዳማ ረድኤት ሆቴል · ከሲዳማ የመነጨ ሞቅ ያለ አቀባበል'
-          : 'Sidama Rediet Hotel · A warm welcome, rooted in Sidama.'}
+      <div className="max-w-md w-full mx-auto bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xl my-6">
+        <div className="h-1.5 w-full bg-amber-500" />
+        <div className="bg-slate-900 px-6 pt-5 pb-4 flex flex-col items-center border-b border-slate-800">
+          <img
+            src={BRAND_LOGO_URL}
+            alt="Sidama Rediet Hotel"
+            referrerPolicy="no-referrer"
+            className="w-44 h-24 object-contain"
+          />
+        </div>
+
+        <div className="p-6 sm:p-7 space-y-5 bg-white text-slate-900">
+          <div className="space-y-1 text-center">
+            <div className="text-xs font-bold tracking-wider text-amber-700 uppercase">
+              ሲዳማ ረድኤት ሆቴል · Sidama Rediet Hotel
+            </div>
+            <h1 className="text-xl font-bold tracking-tight text-slate-950">
+              {needsAdminSetup
+                ? language === 'am'
+                  ? 'የአድሚን ፓስወርድ ማዋቀሪያ'
+                  : 'Initial Admin Setup'
+                : language === 'am'
+                ? 'የሰራተኞች መግቢያ'
+                : 'Staff Sign In'}
+            </h1>
+            <p className="text-xs text-slate-500 flex items-center justify-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>
+                {language === 'am'
+                  ? 'አለታ ወንዶ፣ ሲዳማ · የሆቴል አስተዳደር ስርዓት'
+                  : 'Aleta Wondo, Sidama · Hotel Management System'}
+              </span>
+            </p>
+          </div>
+
+          {activeError && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 break-words leading-relaxed">
+              {activeError}
+            </div>
+          )}
+
+          {pendingUserEmail && onRetryWorkspace ? (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={onRetryWorkspace}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4 text-amber-400" />
+                <span>{language === 'am' ? 'እንደገና ሞክር' : 'Retry Connection'}</span>
+              </button>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={() => void onSignOut()}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{language === 'am' ? 'ውጣ' : 'Sign Out'}</span>
+                </button>
+              )}
+            </div>
+          ) : needsAdminSetup ? (
+            <form onSubmit={handleAdminSetupSubmit} className="space-y-3 text-xs">
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  {language === 'am'
+                    ? 'የመጀመሪያውን የአድሚን ፓስወርድ ያዘጋጁ። ከገቡ በኋላ ለሰራተኞች መግቢያ መስጠት ይችላሉ።'
+                    : 'Set your Owner / Admin password. Once signed in, you can create or manage staff usernames and passwords.'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'የአድሚን Username' : 'Admin Username'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={setupUsername}
+                    onChange={(e) => setSetupUsername(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'ሙሉ ስም' : 'Full Name'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={setupFullName}
+                    onChange={(e) => setSetupFullName(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'ፓስወርድ (ቢያንስ 6)' : 'Admin Password'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={setupPassword}
+                    onChange={(e) => setSetupPassword(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'ፓስወርድ አረጋግጥ' : 'Confirm Password'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={setupConfirmPassword}
+                    onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                <label className="flex items-start gap-2 font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={createStarterStaff}
+                    onChange={(e) => setCreateStarterStaff(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-amber-500"
+                  />
+                  <span>
+                    {language === 'am'
+                      ? 'ለ Manager, Storekeeper (store), Cashier, Waiter, Kitchen እና Barman አካውንት ፍጠር'
+                      : 'Create starter accounts for Manager, Storekeeper (store), Cashier, Waiter, Kitchen & Barman'}
+                  </span>
+                </label>
+                {createStarterStaff && (
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">
+                      {language === 'am'
+                        ? 'የሰራተኞች መነሻ ፓስወርድ (ቢያንስ 4)'
+                        : 'Staff Starter Password (min 4 chars)'}
+                    </label>
+                    <input
+                      type="password"
+                      required={createStarterStaff}
+                      minLength={4}
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="Set initial staff password"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={signingIn}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer shadow-xs"
+              >
+                <KeyRound className="w-4 h-4 text-amber-400" />
+                <span>
+                  {signingIn
+                    ? language === 'am'
+                      ? 'በማዘጋጀት ላይ...'
+                      : 'Setting up...'
+                    : language === 'am'
+                    ? 'አድሚን አስጀምር እና ግባ'
+                    : 'Initialize Admin & Enter'}
+                </span>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handlePasswordSubmit} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {language === 'am' ? 'የተጠቃሚ ስም (Username)' : 'Username'}
+                </label>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    autoComplete="username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder={
+                      language === 'am'
+                        ? 'admin, manager, store, cashier'
+                        : 'admin, manager, store, cashier'
+                    }
+                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {language === 'am' ? 'ፓስወርድ (Password)' : 'Password'}
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={signingIn}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer shadow-xs"
+              >
+                <KeyRound className="w-4 h-4 text-amber-400" />
+                <span>
+                  {signingIn
+                    ? language === 'am'
+                      ? 'በመግባት ላይ...'
+                      : 'Signing in...'
+                    : language === 'am'
+                    ? 'ግባ (Sign In)'
+                    : 'Sign In'}
+                </span>
+              </button>
+            </form>
+          )}
+        </div>
       </div>
+
+      <div className="text-center text-[11px] text-slate-400">
+        {language === 'am'
+          ? 'ሲዳማ ረድኤት ሆቴል · አለታ ወንዶ'
+          : 'Sidama Rediet Hotel · Aleta Wondo'}
+      </div>
+
+      {onOpenPublicMenu && (
+        <QrMenuModal
+          isOpen={qrModalOpen}
+          onClose={() => setQrModalOpen(false)}
+          language={language}
+          onOpenPublicMenu={onOpenPublicMenu}
+        />
+      )}
     </div>
   );
 };

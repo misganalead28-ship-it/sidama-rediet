@@ -1,69 +1,135 @@
-import React from 'react';
-import { AdminModule } from './components/admin/AdminModule';
+import React, { useEffect, useState } from 'react';
+import { AuditModule } from './components/audit/AuditModule';
 import { AuthGate } from './components/auth/AuthGate';
+import { BarModule } from './components/bar/BarModule';
+import { CashierModule } from './components/cashier/CashierModule';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { ExecutiveDashboard } from './components/dashboard/ExecutiveDashboard';
 import { FinanceModule } from './components/finance/FinanceModule';
-import { InventoryModule } from './components/inventory/InventoryModule';
+import { KitchenModule } from './components/kitchen/KitchenModule';
 import { AppShell } from './components/layout/AppShell';
-import { PayrollModule } from './components/payroll/PayrollModule';
+import { PublicQrMenu } from './components/menu/PublicQrMenu';
+import { OwnerManagerModule } from './components/owner/OwnerManagerModule';
+import { StoreModule } from './components/store/StoreModule';
 import { HotelProvider, useHotel } from './context/HotelContext';
 
-const ActiveModuleView: React.FC = () => {
+function checkIsMenuRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname === '/menu' || window.location.hash === '#/menu';
+}
+
+const ActiveModuleView: React.FC<{ onOpenPublicMenu: () => void }> = ({ onOpenPublicMenu }) => {
   const { activeModule, permissions } = useHotel();
 
-  if (activeModule === 'dashboard' && permissions.modules.includes('dashboard')) {
-    return <ExecutiveDashboard />;
-  }
-  if (activeModule === 'inventory' && permissions.modules.includes('inventory')) {
-    return <InventoryModule />;
-  }
-  if (activeModule === 'payroll' && permissions.modules.includes('payroll')) {
-    return <PayrollModule />;
-  }
-  if (activeModule === 'finance' && permissions.modules.includes('finance')) {
-    return <FinanceModule />;
-  }
-  if (activeModule === 'audit' && permissions.modules.includes('audit')) {
-    return <AdminModule />;
-  }
+  const resolved = permissions.modules.includes(activeModule)
+    ? activeModule
+    : permissions.modules[0];
 
-  const fallback = permissions.modules[0];
-  if (fallback === 'inventory') return <InventoryModule />;
-  if (fallback === 'finance') return <FinanceModule />;
-  return <ExecutiveDashboard />;
+  switch (resolved) {
+    case 'dashboard':
+      return <ExecutiveDashboard onOpenPublicMenu={onOpenPublicMenu} />;
+    case 'owner_manager':
+      return <OwnerManagerModule />;
+    case 'cashier':
+      return <CashierModule />;
+    case 'store':
+      return <StoreModule />;
+    case 'bar':
+      return <BarModule />;
+    case 'kitchen':
+      return <KitchenModule />;
+    case 'finance':
+      return <FinanceModule />;
+    case 'audit':
+      return <AuditModule />;
+    default:
+      return <ExecutiveDashboard onOpenPublicMenu={onOpenPublicMenu} />;
+  }
 };
 
 const AuthenticatedApp: React.FC = () => {
-  const { authReady, firebaseUser, workspaceLoading, language, setLanguage } = useHotel();
+  const {
+    authReady,
+    firebaseUser,
+    isPasswordSession,
+    needsAdminSetup,
+    workspaceLoading,
+    authError,
+    retryWorkspaceConnection,
+    loginWithPassword,
+    setupAdminPassword,
+    signOutUser,
+    language,
+    setLanguage,
+  } = useHotel();
 
-  if (!authReady || workspaceLoading) {
+  const [isMenuRoute, setIsMenuRoute] = useState<boolean>(checkIsMenuRoute);
+
+  useEffect(() => {
+    const syncRoute = () => setIsMenuRoute(checkIsMenuRoute());
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
+  const openPublicMenu = () => {
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/menu');
+    }
+    setIsMenuRoute(true);
+  };
+
+  const closePublicMenu = () => {
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/');
+    }
+    setIsMenuRoute(false);
+  };
+
+  if (isMenuRoute) {
+    return <PublicQrMenu initialLanguage={language} onBackToApp={closePublicMenu} />;
+  }
+
+  if (!authReady || (workspaceLoading && !authError)) {
     return (
-      <div className="min-h-screen bg-white flex items-center justify-center p-6">
-        <div className="bg-white border border-red-200 rounded-xl px-6 py-5 shadow-sm flex items-center gap-3 text-sm font-medium text-neutral-900">
-          <div className="w-5 h-5 border-2 border-red-700 border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6">
+        <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 shadow-lg flex items-center gap-3 text-sm font-medium text-slate-900">
+          <div className="w-5 h-5 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
           <span>
             {language === 'am'
-              ? 'ሲዳማ ረድኤት ሆቴል — ከFirebase ጋር በመገናኘት ላይ...'
-              : 'Sidama Rediet Hotel · ሲዳማ ረድኤት ሆቴል — Connecting...'}
+              ? 'ሲዳማ ረድኤት ሆቴል — በመገናኘት ላይ...'
+              : 'Sidama Rediet Hotel — Loading workspace...'}
           </span>
         </div>
       </div>
     );
   }
 
-  if (!firebaseUser) {
+  const hasSession = Boolean(firebaseUser || isPasswordSession);
+
+  if (!hasSession || authError) {
     return (
       <AuthGate
         language={language}
         onToggleLanguage={() => setLanguage(language === 'en' ? 'am' : 'en')}
+        externalError={authError}
+        pendingUserEmail={firebaseUser?.email ?? null}
+        onRetryWorkspace={firebaseUser ? retryWorkspaceConnection : undefined}
+        onSignOut={hasSession ? signOutUser : undefined}
+        needsAdminSetup={needsAdminSetup}
+        onPasswordLogin={loginWithPassword}
+        onSetupAdmin={setupAdminPassword}
+        onOpenPublicMenu={openPublicMenu}
       />
     );
   }
 
   return (
     <AppShell>
-      <ActiveModuleView />
+      <ActiveModuleView onOpenPublicMenu={openPublicMenu} />
     </AppShell>
   );
 };

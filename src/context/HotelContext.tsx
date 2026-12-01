@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { doc, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { createSeedDatabase } from '../data/seedData';
@@ -14,27 +14,51 @@ import {
   AppModule,
   AuditAction,
   AuditLogEntry,
+  BarSale,
+  BonoTicketType,
+  BottleReturnDirection,
+  BottleReturnEntry,
+  BottleReturnPartyType,
+  BottleReturnProgress,
   CalendarMode,
+  CashierHandover,
   CostLayer,
+  DayLock,
   Employee,
+  FinanceOwnerSubmission,
   FinancialTransaction,
   HotelDatabase,
   InventoryCategory,
   InventoryItem,
   IssueDepartment,
+  KitchenBonoOrder,
   Language,
   LoanType,
+  MenuItem,
+  OrderStation,
+  OrderTicketItem,
   PaymentMethod,
   PayrollAdjustment,
   PayrollRun,
+  PosBill,
+  PosOrder,
+  RequisitionTarget,
   StaffLoan,
   StockMovement,
   StockRequisition,
+  StorePurchase,
+  StoreReconciliation,
   SystemUser,
+  TicketItemStatus,
   UserRole,
   ValuationMethod,
 } from '../types/hotel';
-import { loadHotelCatalogFromCsvs } from '../utils/catalogLoader';
+import {
+  isExcludedCatalogItem,
+  isExcludedMenuItem,
+  loadHotelCatalogFromCsvs,
+  normalizeMenuCategory,
+} from '../utils/catalogLoader';
 import { getTodayISO } from '../utils/ethiopianCalendar';
 import {
   buildScopedQuery,
@@ -42,16 +66,30 @@ import {
   fsWriteBundle,
   getMetaDocId,
   LIMITS,
+  normalizeEmail,
   sanitizeId,
   seedDatabaseToFirestore,
+  syncPublicMenuCatalog,
+  syncUserGrantToFirestore,
   TestWipeScope,
   toAuditPayload,
+  toBarSalePayload,
+  toBottleReturnPayload,
+  toCashierHandoverPayload,
+  toDayLockPayload,
   toEmployeePayload,
+  toFinanceSubmissionPayload,
   toInventoryPayload,
+  toKitchenBonoPayload,
   toLoanPayload,
+  toMenuItemPayload,
   toMovementPayload,
   toPayrollRunPayload,
+  toPosBillPayload,
+  toPosOrderPayload,
   toRequisitionPayload,
+  toStorePurchasePayload,
+  toStoreReconciliationPayload,
   toSystemUserPayload,
   toTransactionPayload,
   tsToIso,
@@ -59,7 +97,60 @@ import {
 } from '../utils/firestoreSync';
 import { computePayrollLine, round2 } from '../utils/payrollTax';
 
-const PREFS_STORAGE_KEY = 'srh_hotel_prefs_v4';
+const OPS_LOCAL_CACHE_KEY = 'srh_ops_cache_v6';
+const PREFS_STORAGE_KEY = 'srh_hotel_prefs_v5';
+
+function normalizeStrictMenuItems(items: MenuItem[]): MenuItem[] {
+  return items
+    .filter((m) => !isExcludedMenuItem(m.name, m.amharicName, m.category))
+    .map((m) => {
+      const cat = normalizeMenuCategory(m.category, m.name, m.station);
+      const station: OrderStation =
+        cat === 'Coffee Only' || m.station === 'jebena_buna'
+          ? 'jebena_buna'
+          : m.station === 'bar'
+          ? 'bar'
+          : 'kitchen';
+      return {
+        ...m,
+        category: cat,
+        station,
+      };
+    });
+}
+
+function sanitizeInventoryList(items: InventoryItem[]): InventoryItem[] {
+  return items.filter(
+    (item) =>
+      item.id !== 'inv-mango' &&
+      !isExcludedCatalogItem(item.name, item.subCategory, item.brandOrLocation)
+  );
+}
+
+function loadLocalOpsCache(): HotelDatabase | null {
+  try {
+    const raw = localStorage.getItem(OPS_LOCAL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<HotelDatabase>;
+    if (!parsed || !Array.isArray(parsed.inventory)) return null;
+    return parsed as HotelDatabase;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalOpsCache(state: HotelDatabase): void {
+  try {
+    // Operational state only — never stores auth tokens or passwords
+    const safeSnapshot: HotelDatabase = {
+      ...state,
+      users: state.users.map(({ pinCode: _pin, ...rest }) => rest),
+    };
+    localStorage.setItem(OPS_LOCAL_CACHE_KEY, JSON.stringify(safeSnapshot));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface HotelPrefs {
   language: Language;
@@ -72,6 +163,7 @@ export interface PermissionMatrix {
   canManageUsers: boolean;
   canCleanTestData: boolean;
   canApproveExpenses: boolean;
+  canApproveOwnerRequests: boolean;
   canDeleteFinancial: boolean;
   canRunPayroll: boolean;
   canManageInventory: boolean;
@@ -82,14 +174,21 @@ export interface PermissionMatrix {
   canRecordFullExpenses: boolean;
   canRecordPettyCash: boolean;
   canViewFullPL: boolean;
+  canTakeOrders: boolean;
+  canProcessPosPayment: boolean;
+  canManageMenu: boolean;
+  canUpdateKdsKitchen: boolean;
+  canUpdateKdsBar: boolean;
+  canVoidOrDiscountWithoutApproval: boolean;
 }
 
 export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
   owner: {
-    modules: ['dashboard', 'inventory', 'payroll', 'finance', 'audit'],
+    modules: ['dashboard', 'owner_manager', 'cashier', 'store', 'bar', 'kitchen', 'finance', 'audit'],
     canManageUsers: true,
     canCleanTestData: true,
     canApproveExpenses: true,
+    canApproveOwnerRequests: true,
     canDeleteFinancial: true,
     canRunPayroll: true,
     canManageInventory: true,
@@ -100,12 +199,19 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canRecordFullExpenses: true,
     canRecordPettyCash: true,
     canViewFullPL: true,
+    canTakeOrders: true,
+    canProcessPosPayment: true,
+    canManageMenu: true,
+    canUpdateKdsKitchen: true,
+    canUpdateKdsBar: true,
+    canVoidOrDiscountWithoutApproval: true,
   },
   itadmin: {
-    modules: ['dashboard', 'inventory', 'payroll', 'finance', 'audit'],
+    modules: ['dashboard', 'owner_manager', 'cashier', 'store', 'bar', 'kitchen', 'finance', 'audit'],
     canManageUsers: true,
     canCleanTestData: true,
     canApproveExpenses: true,
+    canApproveOwnerRequests: true,
     canDeleteFinancial: true,
     canRunPayroll: true,
     canManageInventory: true,
@@ -116,12 +222,19 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canRecordFullExpenses: true,
     canRecordPettyCash: true,
     canViewFullPL: true,
+    canTakeOrders: true,
+    canProcessPosPayment: true,
+    canManageMenu: true,
+    canUpdateKdsKitchen: true,
+    canUpdateKdsBar: true,
+    canVoidOrDiscountWithoutApproval: true,
   },
   manager: {
-    modules: ['dashboard', 'inventory', 'payroll', 'finance', 'audit'],
-    canManageUsers: false,
+    modules: ['dashboard', 'owner_manager', 'cashier', 'store', 'bar', 'kitchen', 'finance', 'audit'],
+    canManageUsers: true,
     canCleanTestData: false,
     canApproveExpenses: true,
+    canApproveOwnerRequests: true,
     canDeleteFinancial: false,
     canRunPayroll: true,
     canManageInventory: true,
@@ -132,44 +245,134 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canRecordFullExpenses: true,
     canRecordPettyCash: true,
     canViewFullPL: true,
+    canTakeOrders: true,
+    canProcessPosPayment: true,
+    canManageMenu: true,
+    canUpdateKdsKitchen: true,
+    canUpdateKdsBar: true,
+    canVoidOrDiscountWithoutApproval: true,
   },
   finance: {
-    modules: ['dashboard', 'inventory', 'payroll', 'finance', 'audit'],
+    modules: ['dashboard', 'finance', 'audit'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: true,
+    canApproveOwnerRequests: false,
     canDeleteFinancial: true,
     canRunPayroll: true,
     canManageInventory: false,
-    canRequestStock: true,
+    canRequestStock: false,
     canLogWastage: false,
     canRecordSales: true,
     canRecordBarSalesOnly: false,
     canRecordFullExpenses: true,
     canRecordPettyCash: true,
     canViewFullPL: true,
+    canTakeOrders: false,
+    canProcessPosPayment: true,
+    canManageMenu: false,
+    canUpdateKdsKitchen: false,
+    canUpdateKdsBar: false,
+    canVoidOrDiscountWithoutApproval: false,
   },
   storekeeper: {
-    modules: ['inventory'],
+    modules: ['dashboard', 'store'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: false,
+    canApproveOwnerRequests: false,
     canDeleteFinancial: false,
     canRunPayroll: false,
     canManageInventory: true,
-    canRequestStock: false,
+    canRequestStock: true,
     canLogWastage: true,
     canRecordSales: false,
     canRecordBarSalesOnly: false,
     canRecordFullExpenses: false,
     canRecordPettyCash: false,
     canViewFullPL: false,
+    canTakeOrders: false,
+    canProcessPosPayment: false,
+    canManageMenu: false,
+    canUpdateKdsKitchen: false,
+    canUpdateKdsBar: false,
+    canVoidOrDiscountWithoutApproval: false,
   },
-  barman: {
-    modules: ['inventory', 'finance'],
+  cashier: {
+    modules: ['dashboard', 'cashier'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: false,
+    canApproveOwnerRequests: false,
+    canDeleteFinancial: false,
+    canRunPayroll: false,
+    canManageInventory: false,
+    canRequestStock: false,
+    canLogWastage: false,
+    canRecordSales: true,
+    canRecordBarSalesOnly: false,
+    canRecordFullExpenses: false,
+    canRecordPettyCash: true,
+    canViewFullPL: false,
+    canTakeOrders: true,
+    canProcessPosPayment: true,
+    canManageMenu: false,
+    canUpdateKdsKitchen: false,
+    canUpdateKdsBar: false,
+    canVoidOrDiscountWithoutApproval: false,
+  },
+  waiter: {
+    modules: ['dashboard', 'kitchen', 'bar'],
+    canManageUsers: false,
+    canCleanTestData: false,
+    canApproveExpenses: false,
+    canApproveOwnerRequests: false,
+    canDeleteFinancial: false,
+    canRunPayroll: false,
+    canManageInventory: false,
+    canRequestStock: false,
+    canLogWastage: false,
+    canRecordSales: false,
+    canRecordBarSalesOnly: false,
+    canRecordFullExpenses: false,
+    canRecordPettyCash: false,
+    canViewFullPL: false,
+    canTakeOrders: true,
+    canProcessPosPayment: false,
+    canManageMenu: false,
+    canUpdateKdsKitchen: false,
+    canUpdateKdsBar: false,
+    canVoidOrDiscountWithoutApproval: false,
+  },
+  kitchen: {
+    modules: ['dashboard', 'kitchen'],
+    canManageUsers: false,
+    canCleanTestData: false,
+    canApproveExpenses: false,
+    canApproveOwnerRequests: false,
+    canDeleteFinancial: false,
+    canRunPayroll: false,
+    canManageInventory: false,
+    canRequestStock: true,
+    canLogWastage: true,
+    canRecordSales: false,
+    canRecordBarSalesOnly: false,
+    canRecordFullExpenses: false,
+    canRecordPettyCash: false,
+    canViewFullPL: false,
+    canTakeOrders: false,
+    canProcessPosPayment: false,
+    canManageMenu: false,
+    canUpdateKdsKitchen: true,
+    canUpdateKdsBar: false,
+    canVoidOrDiscountWithoutApproval: false,
+  },
+  barman: {
+    modules: ['dashboard', 'bar'],
+    canManageUsers: false,
+    canCleanTestData: false,
+    canApproveExpenses: false,
+    canApproveOwnerRequests: false,
     canDeleteFinancial: false,
     canRunPayroll: false,
     canManageInventory: false,
@@ -180,39 +383,60 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canRecordFullExpenses: false,
     canRecordPettyCash: false,
     canViewFullPL: false,
-  },
-  cashier: {
-    modules: ['finance'],
-    canManageUsers: false,
-    canCleanTestData: false,
-    canApproveExpenses: false,
-    canDeleteFinancial: false,
-    canRunPayroll: false,
-    canManageInventory: false,
-    canRequestStock: false,
-    canLogWastage: false,
-    canRecordSales: true,
-    canRecordBarSalesOnly: false,
-    canRecordFullExpenses: false,
-    canRecordPettyCash: true,
-    canViewFullPL: false,
+    canTakeOrders: false,
+    canProcessPosPayment: false,
+    canManageMenu: false,
+    canUpdateKdsKitchen: false,
+    canUpdateKdsBar: true,
+    canVoidOrDiscountWithoutApproval: false,
   },
 };
 
 export function getItemValuation(item: InventoryItem, method: ValuationMethod): number {
+  const totalQty = item.quantity;
   if (method === 'wac') {
-    return round2(item.quantity * item.wacCost);
+    return round2(totalQty * item.wacCost);
   }
   const fifoSum = item.layers.reduce((sum, l) => sum + l.qtyRemaining * l.unitCost, 0);
-  return item.layers.length > 0 ? round2(fifoSum) : round2(item.quantity * item.wacCost);
+  return item.layers.length > 0 ? round2(fifoSum) : round2(totalQty * item.wacCost);
+}
+
+interface ServerUserDto {
+  id: string;
+  username: string;
+  name: string;
+  amharicName: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  active: boolean;
 }
 
 interface HotelContextValue {
   db: HotelDatabase;
   firebaseUser: User | null;
+  authToken: string | null;
+  isPasswordSession: boolean;
+  needsAdminSetup: boolean;
   authReady: boolean;
   workspaceLoading: boolean;
+  authError: string | null;
+  retryWorkspaceConnection: () => void;
+  loginWithPassword: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  setupAdminPassword: (payload: {
+    username: string;
+    password: string;
+    name?: string;
+    createStarterStaff?: boolean;
+    staffPassword?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  verifyManagerOverride: (
+    username: string,
+    password: string
+  ) => Promise<{ ok: boolean; approverName?: string; error?: string }>;
   isAdminUser: boolean;
+  isAdminAccount: boolean;
+  isTerminalRoleLocked: boolean;
   signOutUser: () => Promise<void>;
   language: Language;
   setLanguage: (lang: Language) => void;
@@ -221,11 +445,14 @@ interface HotelContextValue {
   setCalendarMode: (mode: CalendarMode) => void;
   activeUser: SystemUser;
   setActiveUserId: (id: string) => void;
+  signInWithStaffPin: (userId: string, pin: string) => { ok: boolean; error?: string };
+  clearTerminalRoleLock: (adminPin: string) => { ok: boolean; error?: string };
   permissions: PermissionMatrix;
   activeModule: AppModule;
   setActiveModule: (mod: AppModule) => void;
-  quickActionModal: 'sale' | 'expense' | 'stock_out' | 'loan' | 'requisition' | null;
-  setQuickActionModal: (m: 'sale' | 'expense' | 'stock_out' | 'loan' | 'requisition' | null) => void;
+  quickActionModal: 'sale' | 'expense' | 'stock_in' | 'stock_out' | 'loan' | 'requisition' | null;
+  setQuickActionModal: (m: 'sale' | 'expense' | 'stock_in' | 'stock_out' | 'loan' | 'requisition' | null) => void;
+  // Inventory & Storekeeper
   addInventoryItem: (payload: {
     sku: string;
     name: string;
@@ -235,10 +462,27 @@ interface HotelContextValue {
     brandOrLocation?: string;
     unit: string;
     stockInUnit?: string;
+    lifespan?: string;
+    assetStatus?: string;
     quantity: number;
     minThreshold: number;
     unitCost: number;
   }) => void;
+  updateInventoryPricing: (
+    itemId: string,
+    payload: { wacCost: number; quantity?: number; minThreshold?: number }
+  ) => void;
+  updateFixedAsset: (
+    itemId: string,
+    payload: {
+      assetStatus: string;
+      brandOrLocation?: string;
+      lifespan?: string;
+      subCategory?: string;
+      quantity?: number;
+      wacCost?: number;
+    }
+  ) => void;
   recordStockIn: (payload: {
     itemId: string;
     quantity: number;
@@ -249,7 +493,7 @@ interface HotelContextValue {
     date: string;
     postToFinance?: boolean;
     paymentMethod?: PaymentMethod;
-  }) => void;
+  }) => { ok: boolean; error?: string };
   recordStockOut: (payload: {
     itemId: string;
     quantity: number;
@@ -263,18 +507,155 @@ interface HotelContextValue {
     quantity: number;
     wastageReason: string;
     date: string;
+    department?: IssueDepartment;
     notes?: string;
   }) => { ok: boolean; error?: string };
   createRequisition: (payload: {
     itemId: string;
     quantity: number;
     department: IssueDepartment;
+    requestTarget?: RequisitionTarget;
     date: string;
     notes?: string;
   }) => void;
   fulfillRequisition: (reqId: string) => { ok: boolean; error?: string };
-  rejectRequisition: (reqId: string) => void;
+  rejectRequisition: (reqId: string) => { ok: boolean; error?: string };
   reloadCatalogFromCsv: () => Promise<number>;
+  // POS, KDS & Menu
+  placeTableOrder: (payload: {
+    tableId?: string;
+    billId?: string;
+    orderLabel?: string;
+    items: Array<{ menuItemId: string; quantity: number; notes?: string }>;
+  }) => { ok: boolean; billId?: string; error?: string };
+  updateOrderItemStatus: (
+    orderId: string,
+    ticketItemId: string,
+    status: TicketItemStatus
+  ) => void;
+  requestTableBill: (billOrTableId: string) => { ok: boolean; error?: string };
+  voidOrderItem: (payload: {
+    orderId: string;
+    ticketItemId: string;
+    reason: string;
+    approvedBy: string;
+  }) => { ok: boolean; error?: string };
+  applyBillDiscount: (payload: {
+    billId: string;
+    discountAmount: number;
+    reason: string;
+    approvedBy: string;
+  }) => { ok: boolean; error?: string };
+  settleTableBill: (payload: {
+    billId: string;
+    paymentMethod: PaymentMethod;
+  }) => { ok: boolean; bill?: PosBill; error?: string };
+  upsertMenuItem: (payload: {
+    id?: string;
+    code: string;
+    name: string;
+    amharicName: string;
+    category: MenuItem['category'];
+    station: MenuItem['station'];
+    price: number;
+    available: boolean;
+    recipe: MenuItem['recipe'];
+  }) => { ok: boolean; error?: string };
+  toggleMenuAvailability: (menuId: string) => void;
+  // 8-Module Operational Actions
+  isDateLocked: (date: string) => boolean;
+  createStorePurchase: (payload: {
+    itemId: string;
+    quantity: number;
+    unitCost: number;
+    supplierName: string;
+    invoiceNumber?: string;
+    date: string;
+    notes?: string;
+    postExpenseToFinance?: boolean;
+    paymentMethod?: PaymentMethod;
+  }) => { ok: boolean; error?: string };
+  receiveStorePurchase: (purchaseId: string) => { ok: boolean; error?: string };
+  submitStoreReconciliation: (payload: {
+    periodLabel: string;
+    physicalStockValue?: number;
+    varianceNote?: string;
+  }) => { ok: boolean; error?: string };
+  confirmStoreReconciliation: (reconciliationId: string) => { ok: boolean; error?: string };
+  confirmRequisitionReceipt: (reqId: string) => { ok: boolean; error?: string };
+  recordBarSale: (payload: {
+    menuItemId: string;
+    quantity: number;
+    paymentMethod: PaymentMethod;
+    date?: string;
+    isCredit?: boolean;
+    creditParty?: string;
+    bonoNumber?: string;
+  }) => { ok: boolean; error?: string };
+  syncBarBonoCashier: (payload: {
+    bonoId: string;
+    paymentMethod: PaymentMethod;
+    isCredit?: boolean;
+    creditParty?: string;
+  }) => { ok: boolean; error?: string };
+  voidBarSale: (payload: {
+    bonoId: string;
+    reason: string;
+  }) => { ok: boolean; error?: string };
+  recordKitchenBono: (payload: {
+    bonoNumber: string;
+    menuItemId: string;
+    quantity: number;
+    ticketType?: BonoTicketType;
+    date?: string;
+    isCredit?: boolean;
+    creditParty?: string;
+  }) => { ok: boolean; error?: string };
+  syncKitchenBonoCashier: (payload: {
+    bonoId: string;
+    paymentMethod: PaymentMethod;
+    isCredit?: boolean;
+    creditParty?: string;
+  }) => { ok: boolean; error?: string };
+  voidKitchenBono: (payload: {
+    bonoId: string;
+    reason: string;
+  }) => { ok: boolean; error?: string };
+  submitCashierHandover: (payload: {
+    date: string;
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  receiveCashierHandover: (handoverId: string) => { ok: boolean; error?: string };
+  submitFinanceToOwner: (payload: {
+    periodLabel: string;
+    totalIncome: number;
+    totalExpense: number;
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  acknowledgeFinanceSubmission: (submissionId: string) => { ok: boolean; error?: string };
+  approvePayrollRun: (runId: string) => { ok: boolean; error?: string };
+  recordBottleReturn: (payload: {
+    date: string;
+    itemId: string;
+    partyType: BottleReturnPartyType;
+    partyName: string;
+    direction: BottleReturnDirection;
+    quantity: number;
+    unit: 'Bottle' | 'Crate';
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  confirmBottleReturn: (entryId: string) => { ok: boolean; error?: string };
+  updateBottleReturnProgress: (payload: {
+    entryId: string;
+    action: 'partial' | 'full';
+    returnedIncrement?: number;
+  }) => { ok: boolean; error?: string };
+  settleCreditTransaction: (
+    txId: string,
+    paymentMethod: PaymentMethod
+  ) => { ok: boolean; error?: string };
+  unlockDay: (date: string, reason: string) => { ok: boolean; error?: string };
+  // HR & Payroll
   addEmployee: (emp: Omit<Employee, 'id'>) => void;
   updateEmployeeStatus: (id: string, status: Employee['status']) => void;
   addStaffLoan: (payload: {
@@ -291,12 +672,20 @@ interface HotelContextValue {
     adjustments: Record<string, PayrollAdjustment>;
     globalPensionEnabled: boolean;
   }) => PayrollRun;
+  // Finance
   addTransaction: (
     payload: Omit<FinancialTransaction, 'id' | 'createdAt' | 'recordedBy' | 'status' | 'approvedBy'>
-  ) => void;
-  updateTransactionStatus: (id: string, status: 'Approved' | 'Rejected') => void;
-  deleteTransaction: (id: string) => void;
-  addSystemUser: (user: Omit<SystemUser, 'id'>) => void;
+  ) => { ok: boolean; error?: string };
+  updateTransactionStatus: (id: string, status: 'Approved' | 'Rejected') => { ok: boolean; error?: string };
+  deleteTransaction: (id: string) => { ok: boolean; error?: string };
+  // Users & Admin
+  addSystemUser: (
+    user: Omit<SystemUser, 'id'> & { password?: string }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  updateSystemUser: (
+    id: string,
+    updates: Partial<Omit<SystemUser, 'id'>> & { password?: string }
+  ) => Promise<{ ok: boolean; error?: string }>;
   updateUserRole: (id: string, role: UserRole) => void;
   restoreBackup: (backup: HotelDatabase) => void;
   wipeTestData: (scope: TestWipeScope) => Promise<{ deletedDocs: number }>;
@@ -344,9 +733,21 @@ function consumeFifoLayers(
 const EMPTY_DB: HotelDatabase = {
   catalogHydrated: false,
   users: createSeedDatabase().users,
+  tables: [],
+  menuItems: createSeedDatabase().menuItems,
+  orders: [],
+  bills: [],
   inventory: [],
   movements: [],
   requisitions: [],
+  storePurchases: [],
+  storeReconciliations: [],
+  barSales: [],
+  kitchenBonos: [],
+  cashierHandovers: [],
+  financeSubmissions: [],
+  bottleReturns: [],
+  dayLocks: [],
   employees: [],
   loans: [],
   payrollRuns: [],
@@ -354,12 +755,36 @@ const EMPTY_DB: HotelDatabase = {
   auditLogs: [],
 };
 
+function mergeInventoryWithCsv(
+  baseInventory: InventoryItem[],
+  csvItems: InventoryItem[]
+): InventoryItem[] {
+  const map = new Map<string, InventoryItem>();
+  baseInventory.forEach((item) => map.set(sanitizeId(item.id), item));
+  csvItems.forEach((item) => {
+    const sid = sanitizeId(item.id);
+    if (!map.has(sid)) {
+      map.set(sid, item);
+    }
+  });
+  return Array.from(map.values()).sort((a, b) => a.sku.localeCompare(b.sku));
+}
+
 export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [serverUser, setServerUser] = useState<SystemUser | null>(null);
+  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
+  const [serverStatusReady, setServerStatusReady] = useState(false);
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [workspaceOwnerUid, setWorkspaceOwnerUid] = useState<string | null>(null);
   const [authRole, setAuthRole] = useState<UserRole>('cashier');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [workspaceAttempt, setWorkspaceAttempt] = useState(0);
+  const [terminalSessionUserId, setTerminalSessionUserId] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
+  const [opsHydrated, setOpsHydrated] = useState(false);
 
   const [db, setDb] = useState<HotelDatabase>(EMPTY_DB);
 
@@ -381,8 +806,12 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [activeModule, setActiveModule] = useState<AppModule>('dashboard');
   const [quickActionModal, setQuickActionModal] = useState<
-    'sale' | 'expense' | 'stock_out' | 'loan' | 'requisition' | null
+    'sale' | 'expense' | 'stock_in' | 'stock_out' | 'loan' | 'requisition' | null
   >(null);
+
+  const saveTimerRef = useRef<number | null>(null);
+  const dbRef = useRef<HotelDatabase>(db);
+  dbRef.current = db;
 
   if (fatalError) {
     throw fatalError;
@@ -402,48 +831,364 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [prefs]);
 
+  // Check backend password-auth status
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        if (data && typeof data.needsAdminSetup === 'boolean') {
+          setNeedsAdminSetup(data.needsAdminSetup);
+        }
+      })
+      .catch(() => {
+        // Ignore if running in static environment without Node API
+      })
+      .finally(() => {
+        if (!cancelled) setServerStatusReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Firebase Google Auth listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
-      setAuthReady(true);
+      setFirebaseAuthReady(true);
+      setAuthError(null);
+      setTerminalSessionUserId(null);
       if (!user) {
-        setWorkspaceReady(false);
-        setDb(EMPTY_DB);
+        if (!authToken) {
+          setWorkspaceReady(false);
+          setWorkspaceOwnerUid(null);
+          setDb(EMPTY_DB);
+        }
         return;
       }
       setWorkspaceReady(false);
       ensureUserProfileAndWorkspace(user)
-        .then(({ authRole: resolvedRole, catalogHydrated }) => {
+        .then(({ authRole: resolvedRole, catalogHydrated, workspaceOwnerUid: ownerUid }) => {
           setAuthRole(resolvedRole);
+          setWorkspaceOwnerUid(ownerUid);
           setDb((prev) => ({ ...prev, catalogHydrated }));
+          setAuthError(null);
           setWorkspaceReady(true);
         })
         .catch((err) => {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
+          setAuthError(err instanceof Error ? err.message : String(err));
+          setWorkspaceReady(false);
         });
     });
     return () => unsubscribe();
-  }, []);
+  }, [workspaceAttempt, authToken]);
 
+  const hydratePasswordWorkspace = async (token: string, loggedInUser: SystemUser) => {
+    setOpsHydrated(false);
+    setWorkspaceReady(false);
+    try {
+      const [stateRes, usersRes, csvItems] = await Promise.all([
+        fetch('/api/ops/state', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+        loggedInUser.role === 'owner' ||
+        loggedInUser.role === 'manager' ||
+        loggedInUser.role === 'itadmin'
+          ? fetch('/api/auth/users', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+          : Promise.resolve(null),
+        loadHotelCatalogFromCsvs(true).catch(() => [] as InventoryItem[]),
+      ]);
+
+      const stateJson =
+        stateRes && stateRes.ok
+          ? ((await stateRes.json()) as { state?: HotelDatabase | null })
+          : null;
+      const localCached = loadLocalOpsCache();
+      const persisted = stateJson?.state && Array.isArray(stateJson.state.inventory)
+        ? stateJson.state
+        : localCached;
+      const seed = createSeedDatabase();
+
+      let baseState: HotelDatabase;
+      if (persisted && Array.isArray(persisted.inventory)) {
+        const cleanInv = sanitizeInventoryList(persisted.inventory);
+        const cleanTx = (Array.isArray(persisted.transactions) ? persisted.transactions : []).filter(
+          (tx) => String(tx.category) !== 'Hall Rental'
+        );
+        baseState = {
+          ...seed,
+          ...persisted,
+          tables: [],
+          menuItems: normalizeStrictMenuItems(
+            Array.isArray(persisted.menuItems) && persisted.menuItems.length > 0
+              ? persisted.menuItems
+              : seed.menuItems
+          ),
+          orders: Array.isArray(persisted.orders) ? persisted.orders : [],
+          bills: Array.isArray(persisted.bills) ? persisted.bills : [],
+          inventory:
+            cleanInv.length > 0
+              ? cleanInv
+              : mergeInventoryWithCsv(seed.inventory, csvItems),
+          movements: Array.isArray(persisted.movements) && persisted.movements.length > 0
+            ? persisted.movements
+            : seed.movements,
+          requisitions: Array.isArray(persisted.requisitions) && persisted.requisitions.length > 0
+            ? persisted.requisitions
+            : seed.requisitions,
+          storePurchases: Array.isArray(persisted.storePurchases)
+            ? persisted.storePurchases
+            : seed.storePurchases,
+          storeReconciliations: Array.isArray(persisted.storeReconciliations)
+            ? persisted.storeReconciliations
+            : seed.storeReconciliations,
+          barSales: Array.isArray(persisted.barSales) ? persisted.barSales : seed.barSales,
+          kitchenBonos: Array.isArray(persisted.kitchenBonos)
+            ? persisted.kitchenBonos
+            : seed.kitchenBonos,
+          cashierHandovers: Array.isArray(persisted.cashierHandovers)
+            ? persisted.cashierHandovers
+            : seed.cashierHandovers,
+          financeSubmissions: Array.isArray(persisted.financeSubmissions)
+            ? persisted.financeSubmissions
+            : seed.financeSubmissions,
+          bottleReturns: Array.isArray(persisted.bottleReturns)
+            ? persisted.bottleReturns
+            : seed.bottleReturns,
+          dayLocks: Array.isArray(persisted.dayLocks) ? persisted.dayLocks : seed.dayLocks,
+          employees: Array.isArray(persisted.employees) && persisted.employees.length > 0
+            ? persisted.employees
+            : seed.employees,
+          loans: Array.isArray(persisted.loans) ? persisted.loans : seed.loans,
+          payrollRuns: Array.isArray(persisted.payrollRuns)
+            ? persisted.payrollRuns
+            : seed.payrollRuns,
+          transactions: cleanTx.length > 0 ? cleanTx : seed.transactions,
+          auditLogs: Array.isArray(persisted.auditLogs) ? persisted.auditLogs : seed.auditLogs,
+        };
+      } else {
+        baseState = {
+          ...seed,
+          inventory: mergeInventoryWithCsv(seed.inventory, csvItems),
+          catalogHydrated: true,
+        };
+      }
+
+      if (usersRes && usersRes.ok) {
+        const uData = (await usersRes.json()) as { users?: ServerUserDto[] };
+        if (Array.isArray(uData.users) && uData.users.length > 0) {
+          const mergedUsers: SystemUser[] = uData.users.map((su) => ({
+            id: su.id,
+            username: su.username,
+            name: su.name,
+            amharicName: su.amharicName || su.name,
+            email: su.email,
+            phone: su.phone,
+            role: su.role,
+            active: su.active,
+          }));
+          baseState = { ...baseState, users: mergedUsers };
+        }
+      }
+
+      setDb(baseState);
+      saveLocalOpsCache(baseState);
+      setOpsHydrated(true);
+      setWorkspaceReady(true);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to load workspace');
+    }
+  };
+
+  // Persist ops state cleanly on change during Password Auth session (server + local fallback cache)
   useEffect(() => {
-    if (!authReady || !firebaseUser || !workspaceReady) return;
+    if (!authToken || !opsHydrated || firebaseUser) return;
+    saveLocalOpsCache(db);
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      fetch('/api/ops/state', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ state: db }),
+      }).catch(() => {
+        // Non-fatal background sync (local fallback cache remains updated)
+      });
+    }, 350);
+
+    return () => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, [db, authToken, opsHydrated, firebaseUser]);
+
+  // Automatically flush cached local state to server when connectivity returns
+  useEffect(() => {
+    if (!authToken || !opsHydrated || firebaseUser) return;
+    const handleOnline = () => {
+      const latest = loadLocalOpsCache() || dbRef.current;
+      fetch('/api/ops/state', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ state: latest }),
+      }).catch(() => {});
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [authToken, opsHydrated, firebaseUser]);
+
+  const retryWorkspaceConnection = () => {
+    setAuthError(null);
+    setWorkspaceAttempt((c) => c + 1);
+  };
+
+  const loginWithPassword: HotelContextValue['loginWithPassword'] = async (
+    username,
+    password
+  ) => {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Invalid username or password.' };
+      }
+      const u = data.user as ServerUserDto;
+      const mappedUser: SystemUser = {
+        id: u.id,
+        username: u.username,
+        name: u.name,
+        amharicName: u.amharicName || u.name,
+        email: u.email,
+        phone: u.phone || '',
+        role: u.role,
+        active: u.active,
+      };
+      setAuthToken(data.token);
+      setServerUser(mappedUser);
+      setAuthRole(u.role);
+      setAuthError(null);
+      setTerminalSessionUserId(null);
+      setPrefs((p) => ({ ...p, activeUserId: u.id }));
+      await hydratePasswordWorkspace(data.token, mappedUser);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Unable to reach authentication server.' };
+    }
+  };
+
+  const setupAdminPassword: HotelContextValue['setupAdminPassword'] = async (payload) => {
+    try {
+      const res = await fetch('/api/auth/setup-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Failed to configure admin password.' };
+      }
+      const u = data.user as ServerUserDto;
+      const mappedUser: SystemUser = {
+        id: u.id,
+        username: u.username,
+        name: u.name,
+        amharicName: u.amharicName || u.name,
+        email: u.email,
+        phone: u.phone || '',
+        role: u.role,
+        active: u.active,
+      };
+      setNeedsAdminSetup(false);
+      setAuthToken(data.token);
+      setServerUser(mappedUser);
+      setAuthRole(u.role);
+      setAuthError(null);
+      setTerminalSessionUserId(null);
+      setPrefs((p) => ({ ...p, activeUserId: u.id }));
+      await hydratePasswordWorkspace(data.token, mappedUser);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Unable to reach authentication server.' };
+    }
+  };
+
+  const verifyManagerOverride: HotelContextValue['verifyManagerOverride'] = async (
+    username,
+    password
+  ) => {
+    if (authToken) {
+      try {
+        const res = await fetch('/api/auth/verify-override', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ username: username.trim(), password }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.approved) {
+          return { ok: false, error: data.error || 'Manager override denied.' };
+        }
+        return { ok: true, approverName: String(data.approverName || 'Manager') };
+      } catch {
+        return { ok: false, error: 'Override verification service unavailable.' };
+      }
+    }
+
+    // Google Firebase mode fallback: match active Manager / Owner / IT Admin PIN
+    const cleanUser = username.trim().toLowerCase();
+    const cleanPass = password.trim();
+    const approver = db.users.find(
+      (u) =>
+        u.active &&
+        (u.role === 'owner' || u.role === 'manager' || u.role === 'itadmin') &&
+        ((u.username?.toLowerCase() === cleanUser || u.email.toLowerCase() === cleanUser) &&
+          (u.pinCode ?? '').trim() === cleanPass)
+    );
+    if (!approver) {
+      return {
+        ok: false,
+        error: 'Invalid Manager/Owner username or Staff PIN.',
+      };
+    }
+    return { ok: true, approverName: approver.name };
+  };
+
+  // Firestore real-time listeners (when Google signed in)
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUser || !workspaceReady || !workspaceOwnerUid) return;
 
     const unsubs: Array<() => void> = [];
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('system_users', firebaseUser),
+        buildScopedQuery('system_users', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
               const data = d.data();
               return {
                 id: String(data.id ?? d.id),
+                username: data.username ? String(data.username) : undefined,
                 name: String(data.name ?? ''),
                 amharicName: String(data.amharicName ?? ''),
                 email: String(data.email ?? ''),
                 role: (data.role as UserRole) ?? 'cashier',
                 phone: String(data.phone ?? ''),
+                pinCode: data.pinCode ? String(data.pinCode) : undefined,
                 active: Boolean(data.active ?? true),
               } satisfies SystemUser;
             })
@@ -464,7 +1209,122 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('inventory', firebaseUser),
+        buildScopedQuery('menu_items', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              const station: OrderStation =
+                data.station === 'bar'
+                  ? 'bar'
+                  : data.station === 'jebena_buna'
+                  ? 'jebena_buna'
+                  : 'kitchen';
+              const category = normalizeMenuCategory(
+                String(data.category ?? ''),
+                String(data.name ?? ''),
+                station
+              );
+              return {
+                id: String(data.id ?? d.id),
+                code: String(data.code ?? ''),
+                name: String(data.name ?? ''),
+                amharicName: String(data.amharicName ?? ''),
+                category,
+                station: category === 'Coffee Only' ? 'jebena_buna' : station,
+                price: Number(data.price ?? 0),
+                available: Boolean(data.available ?? true),
+                recipe: Array.isArray(data.recipe) ? data.recipe : [],
+              } satisfies MenuItem;
+            })
+            .filter((m) => !isExcludedMenuItem(m.name, m.amharicName, m.category))
+            .sort((a, b) => a.code.localeCompare(b.code));
+          if (rows.length > 0) {
+            setDb((prev) => ({ ...prev, menuItems: rows }));
+          }
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'menu_items');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('pos_orders', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                billId: String(data.billId ?? ''),
+                tableId: String(data.tableId ?? ''),
+                tableName: String(data.tableName ?? ''),
+                waiterName: String(data.waiterName ?? ''),
+                createdAt: tsToIso(data.createdAt),
+                items: Array.isArray(data.items) ? (data.items as OrderTicketItem[]) : [],
+              } satisfies PosOrder;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, orders: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'pos_orders');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('pos_bills', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                billNumber: String(data.billNumber ?? ''),
+                tableId: String(data.tableId ?? ''),
+                tableName: String(data.tableName ?? ''),
+                waiterName: String(data.waiterName ?? ''),
+                status: (data.status as PosBill['status']) ?? 'Open',
+                subtotal: Number(data.subtotal ?? 0),
+                discountAmount: Number(data.discountAmount ?? 0),
+                discountReason: data.discountReason ? String(data.discountReason) : undefined,
+                approvedBy: data.approvedBy ? String(data.approvedBy) : undefined,
+                totalAmount: Number(data.totalAmount ?? 0),
+                paymentMethod: data.paymentMethod as PaymentMethod | undefined,
+                paidAt: data.paidAt ? String(data.paidAt) : undefined,
+                cashierName: data.cashierName ? String(data.cashierName) : undefined,
+                createdAt: tsToIso(data.createdAt),
+                updatedAt: tsToIso(data.updatedAt),
+              } satisfies PosBill;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, bills: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'pos_bills');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('inventory', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
@@ -482,6 +1342,9 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 lifespan: data.lifespan as string | undefined,
                 assetStatus: data.assetStatus as string | undefined,
                 quantity: Number(data.quantity ?? 0),
+                kitchenQty: Number(data.kitchenQty ?? 0),
+                barQty: Number(data.barQty ?? 0),
+                jebenaQty: Number(data.jebenaQty ?? 0),
                 minThreshold: Number(data.minThreshold ?? 0),
                 wacCost: Number(data.wacCost ?? 0),
                 layers: Array.isArray(data.layers) ? (data.layers as CostLayer[]) : [],
@@ -503,7 +1366,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('movements', firebaseUser),
+        buildScopedQuery('movements', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
@@ -544,7 +1407,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('requisitions', firebaseUser),
+        buildScopedQuery('requisitions', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
@@ -558,6 +1421,12 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 quantity: Number(data.quantity ?? 0),
                 estimatedValue: Number(data.estimatedValue ?? 0),
                 department: data.department as IssueDepartment,
+                requestTarget:
+                  data.requestTarget === 'owner' || data.requestTarget === 'storekeeper'
+                    ? (data.requestTarget as RequisitionTarget)
+                    : data.department === 'Main Store'
+                    ? 'owner'
+                    : 'storekeeper',
                 requestedBy: String(data.requestedBy ?? ''),
                 requestedRole: (data.requestedRole as UserRole) ?? 'barman',
                 notes: data.notes as string | undefined,
@@ -582,7 +1451,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('employees', firebaseUser),
+        buildScopedQuery('employees', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
@@ -618,7 +1487,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('loans', firebaseUser),
+        buildScopedQuery('loans', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
@@ -652,7 +1521,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('payroll_runs', firebaseUser),
+        buildScopedQuery('payroll_runs', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
@@ -669,6 +1538,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 totalEmployerPension: Number(data.totalEmployerPension ?? 0),
                 totalLoanDeductions: Number(data.totalLoanDeductions ?? 0),
                 totalNetPay: Number(data.totalNetPay ?? 0),
+                approvalStatus:
+                  (data.approvalStatus as PayrollRun['approvalStatus']) ?? 'Pending Owner Approval',
+                approvedBy: data.approvedBy ? String(data.approvedBy) : undefined,
+                approvedDate: data.approvedDate ? String(data.approvedDate) : undefined,
                 lines: Array.isArray(data.lines) ? data.lines : [],
               } satisfies PayrollRun;
             })
@@ -687,7 +1560,261 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('transactions', firebaseUser),
+        buildScopedQuery('store_purchases', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                date: String(data.date ?? ''),
+                itemId: String(data.itemId ?? ''),
+                itemName: String(data.itemName ?? ''),
+                unit: String(data.unit ?? ''),
+                quantity: Number(data.quantity ?? 0),
+                unitCost: Number(data.unitCost ?? 0),
+                totalCost: Number(data.totalCost ?? 0),
+                supplierName: String(data.supplierName ?? ''),
+                invoiceNumber: data.invoiceNumber ? String(data.invoiceNumber) : undefined,
+                recordedBy: String(data.recordedBy ?? ''),
+                status: (data.status as StorePurchase['status']) ?? 'Pending Store Receipt',
+                receivedBy: data.receivedBy ? String(data.receivedBy) : undefined,
+                receivedDate: data.receivedDate ? String(data.receivedDate) : undefined,
+                notes: data.notes ? String(data.notes) : undefined,
+                createdAt: tsToIso(data.createdAt),
+              } satisfies StorePurchase;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, storePurchases: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'store_purchases');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('store_reconciliations', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                date: String(data.date ?? ''),
+                periodLabel: String(data.periodLabel ?? ''),
+                totalStockInValue: Number(data.totalStockInValue ?? 0),
+                totalStockOutValue: Number(data.totalStockOutValue ?? 0),
+                remainingStoreValue: Number(data.remainingStoreValue ?? 0),
+                physicalStockValue:
+                  typeof data.physicalStockValue === 'number'
+                    ? Number(data.physicalStockValue)
+                    : undefined,
+                varianceAmount:
+                  typeof data.varianceAmount === 'number' ? Number(data.varianceAmount) : undefined,
+                varianceNote: data.varianceNote ? String(data.varianceNote) : undefined,
+                submittedBy: String(data.submittedBy ?? ''),
+                submittedRole: (data.submittedRole as UserRole) ?? 'storekeeper',
+                status: (data.status as StoreReconciliation['status']) ?? 'Pending Confirmation',
+                confirmedBy: data.confirmedBy ? String(data.confirmedBy) : undefined,
+                confirmedDate: data.confirmedDate ? String(data.confirmedDate) : undefined,
+                createdAt: tsToIso(data.createdAt),
+              } satisfies StoreReconciliation;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, storeReconciliations: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'store_reconciliations');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('bar_sales', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                bonoNumber: data.bonoNumber ? String(data.bonoNumber) : undefined,
+                date: String(data.date ?? ''),
+                menuItemId: String(data.menuItemId ?? ''),
+                itemName: String(data.itemName ?? ''),
+                inventoryItemId: data.inventoryItemId ? String(data.inventoryItemId) : undefined,
+                quantity: Number(data.quantity ?? 0),
+                unitPrice: Number(data.unitPrice ?? 0),
+                totalAmount: Number(data.totalAmount ?? 0),
+                paymentMethod: (data.paymentMethod as PaymentMethod) ?? 'Cash',
+                isCredit: typeof data.isCredit === 'boolean' ? data.isCredit : undefined,
+                creditParty: data.creditParty ? String(data.creditParty) : undefined,
+                creditSettled:
+                  typeof data.creditSettled === 'boolean' ? data.creditSettled : undefined,
+                cashierStatus:
+                  (data.cashierStatus as BarSale['cashierStatus']) ?? 'Synced with Cashier',
+                syncedBy: data.syncedBy ? String(data.syncedBy) : undefined,
+                syncedAt: data.syncedAt ? String(data.syncedAt) : undefined,
+                voided: typeof data.voided === 'boolean' ? data.voided : undefined,
+                voidReason: data.voidReason ? String(data.voidReason) : undefined,
+                voidedBy: data.voidedBy ? String(data.voidedBy) : undefined,
+                voidedAt: data.voidedAt ? String(data.voidedAt) : undefined,
+                transactionId: data.transactionId ? String(data.transactionId) : undefined,
+                recordedBy: String(data.recordedBy ?? ''),
+                createdAt: tsToIso(data.createdAt),
+              } satisfies BarSale;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, barSales: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'bar_sales');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('kitchen_bonos', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                bonoNumber: String(data.bonoNumber ?? ''),
+                ticketType: data.ticketType as BonoTicketType | undefined,
+                date: String(data.date ?? ''),
+                menuItemId: String(data.menuItemId ?? ''),
+                dishName: String(data.dishName ?? ''),
+                quantity: Number(data.quantity ?? 0),
+                unitPrice: Number(data.unitPrice ?? 0),
+                totalAmount: Number(data.totalAmount ?? 0),
+                paymentMethod: data.paymentMethod as PaymentMethod | undefined,
+                isCredit: typeof data.isCredit === 'boolean' ? data.isCredit : undefined,
+                creditParty: data.creditParty ? String(data.creditParty) : undefined,
+                creditSettled:
+                  typeof data.creditSettled === 'boolean' ? data.creditSettled : undefined,
+                recordedBy: String(data.recordedBy ?? ''),
+                cashierStatus:
+                  (data.cashierStatus as KitchenBonoOrder['cashierStatus']) ?? 'Pending Cashier',
+                syncedBy: data.syncedBy ? String(data.syncedBy) : undefined,
+                syncedAt: data.syncedAt ? String(data.syncedAt) : undefined,
+                voided: typeof data.voided === 'boolean' ? data.voided : undefined,
+                voidReason: data.voidReason ? String(data.voidReason) : undefined,
+                voidedBy: data.voidedBy ? String(data.voidedBy) : undefined,
+                voidedAt: data.voidedAt ? String(data.voidedAt) : undefined,
+                createdAt: tsToIso(data.createdAt),
+              } satisfies KitchenBonoOrder;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, kitchenBonos: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'kitchen_bonos');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('cashier_handovers', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                date: String(data.date ?? ''),
+                totalIncome: Number(data.totalIncome ?? 0),
+                totalExpense: Number(data.totalExpense ?? 0),
+                netHandoverAmount: Number(data.netHandoverAmount ?? 0),
+                creditTotal:
+                  typeof data.creditTotal === 'number' ? Number(data.creditTotal) : undefined,
+                cashDigitalTotal:
+                  typeof data.cashDigitalTotal === 'number'
+                    ? Number(data.cashDigitalTotal)
+                    : undefined,
+                cashierName: String(data.cashierName ?? ''),
+                notes: data.notes ? String(data.notes) : undefined,
+                status: (data.status as CashierHandover['status']) ?? 'Submitted to Finance',
+                receivedBy: data.receivedBy ? String(data.receivedBy) : undefined,
+                receivedDate: data.receivedDate ? String(data.receivedDate) : undefined,
+                createdAt: tsToIso(data.createdAt),
+              } satisfies CashierHandover;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, cashierHandovers: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'cashier_handovers');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('finance_submissions', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                date: String(data.date ?? ''),
+                periodLabel: String(data.periodLabel ?? ''),
+                totalIncome: Number(data.totalIncome ?? 0),
+                totalExpense: Number(data.totalExpense ?? 0),
+                netBalance: Number(data.netBalance ?? 0),
+                submittedBy: String(data.submittedBy ?? ''),
+                notes: data.notes ? String(data.notes) : undefined,
+                status:
+                  (data.status as FinanceOwnerSubmission['status']) ?? 'Submitted to Owner',
+                acknowledgedBy: data.acknowledgedBy ? String(data.acknowledgedBy) : undefined,
+                acknowledgedDate: data.acknowledgedDate
+                  ? String(data.acknowledgedDate)
+                  : undefined,
+                createdAt: tsToIso(data.createdAt),
+              } satisfies FinanceOwnerSubmission;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, financeSubmissions: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'finance_submissions');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('transactions', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
@@ -702,11 +1829,17 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 paymentMethod: data.paymentMethod as PaymentMethod,
                 referenceNo: String(data.referenceNo ?? ''),
                 status: data.status as FinancialTransaction['status'],
+                isCredit: typeof data.isCredit === 'boolean' ? data.isCredit : undefined,
+                creditParty: data.creditParty ? String(data.creditParty) : undefined,
+                creditSettled:
+                  typeof data.creditSettled === 'boolean' ? data.creditSettled : undefined,
+                settledDate: data.settledDate ? String(data.settledDate) : undefined,
                 recordedBy: String(data.recordedBy ?? ''),
                 approvedBy: data.approvedBy as string | undefined,
                 createdAt: tsToIso(data.createdAt),
               } satisfies FinancialTransaction;
             })
+            .filter((tx) => String(tx.category) !== 'Hall Rental')
             .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
           setDb((prev) => ({ ...prev, transactions: rows }));
         },
@@ -722,7 +1855,83 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('audit_logs', firebaseUser),
+        buildScopedQuery('bottle_returns', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                date: String(data.date ?? ''),
+                itemId: String(data.itemId ?? ''),
+                itemName: String(data.itemName ?? ''),
+                partyType: (data.partyType as BottleReturnPartyType) ?? 'Bar',
+                partyName: String(data.partyName ?? ''),
+                direction: (data.direction as BottleReturnDirection) ?? 'Issued Out',
+                quantity: Number(data.quantity ?? 0),
+                returnedQty:
+                  typeof data.returnedQty === 'number' ? Number(data.returnedQty) : undefined,
+                returnStatus: data.returnStatus as BottleReturnProgress | undefined,
+                unit: data.unit === 'Crate' ? 'Crate' : 'Bottle',
+                notes: data.notes ? String(data.notes) : undefined,
+                recordedBy: String(data.recordedBy ?? ''),
+                status:
+                  (data.status as BottleReturnEntry['status']) ?? 'Confirmed',
+                confirmedBy: data.confirmedBy ? String(data.confirmedBy) : undefined,
+                confirmedDate: data.confirmedDate ? String(data.confirmedDate) : undefined,
+                lastUpdated: data.lastUpdated ? String(data.lastUpdated) : undefined,
+                updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+                createdAt: tsToIso(data.createdAt),
+              } satisfies BottleReturnEntry;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, bottleReturns: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'bottle_returns');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('day_locks', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                date: String(data.date ?? ''),
+                locked: Boolean(data.locked ?? false),
+                lockedBy: String(data.lockedBy ?? ''),
+                lockedAt: String(data.lockedAt ?? ''),
+                handoverId: data.handoverId ? String(data.handoverId) : undefined,
+                unlockedBy: data.unlockedBy ? String(data.unlockedBy) : undefined,
+                unlockedAt: data.unlockedAt ? String(data.unlockedAt) : undefined,
+                unlockReason: data.unlockReason ? String(data.unlockReason) : undefined,
+              } satisfies DayLock;
+            })
+            .sort((a, b) => b.date.localeCompare(a.date));
+          setDb((prev) => ({ ...prev, dayLocks: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'day_locks');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('audit_logs', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
             .map((d) => {
@@ -753,21 +1962,39 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, firebaseUser, workspaceReady]);
+  }, [firebaseAuthReady, firebaseUser, workspaceReady, workspaceOwnerUid]);
 
-  const isAdminUser = Boolean(
-    firebaseUser &&
+  const isPasswordSession = Boolean(authToken && serverUser);
+  const authReady = serverStatusReady && firebaseAuthReady;
+  const isAuthenticated = Boolean(firebaseUser || isPasswordSession);
+
+  const isAdminAccount = Boolean(
+    (firebaseUser &&
       (isBootstrappedAdminEmail(firebaseUser.email) ||
         authRole === 'owner' ||
-        authRole === 'itadmin')
+        authRole === 'itadmin')) ||
+      (serverUser && (serverUser.role === 'owner' || serverUser.role === 'itadmin'))
   );
 
   const activeUser = useMemo(() => {
-    if (!isAdminUser && firebaseUser) {
-      const matchedByEmail = db.users.find(
-        (u) => u.email.toLowerCase() === (firebaseUser.email ?? '').toLowerCase()
-      );
-      if (matchedByEmail) return matchedByEmail;
+    if (terminalSessionUserId) {
+      const terminalMatched = db.users.find((u) => u.id === terminalSessionUserId && u.active);
+      if (terminalMatched) return terminalMatched;
+    }
+    if (serverUser && !firebaseUser) {
+      const matched = db.users.find((u) => u.id === serverUser.id);
+      if (
+        serverUser.role === 'owner' ||
+        serverUser.role === 'itadmin'
+      ) {
+        return db.users.find((u) => u.id === prefs.activeUserId) ?? matched ?? serverUser;
+      }
+      return matched ? { ...matched, role: serverUser.role } : serverUser;
+    }
+    if (!isAdminAccount && firebaseUser) {
+      const emailLower = normalizeEmail(firebaseUser.email ?? '');
+      const matchedByEmail = db.users.find((u) => normalizeEmail(u.email) === emailLower);
+      if (matchedByEmail) return { ...matchedByEmail, role: authRole };
       return {
         id: firebaseUser.uid,
         name: firebaseUser.displayName || firebaseUser.email || 'Hotel Staff',
@@ -779,7 +2006,21 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     }
     return db.users.find((u) => u.id === prefs.activeUserId) ?? db.users[0];
-  }, [db.users, prefs.activeUserId, isAdminUser, firebaseUser, authRole]);
+  }, [
+    db.users,
+    prefs.activeUserId,
+    isAdminAccount,
+    firebaseUser,
+    serverUser,
+    authRole,
+    terminalSessionUserId,
+  ]);
+
+  const isTerminalRoleLocked = Boolean(
+    terminalSessionUserId && activeUser.role !== 'owner' && activeUser.role !== 'itadmin'
+  );
+
+  const isAdminUser = Boolean(isAdminAccount && !isTerminalRoleLocked);
 
   const permissions = ROLE_PERMISSIONS[activeUser.role] ?? ROLE_PERMISSIONS.owner;
 
@@ -790,7 +2031,16 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [activeUser.role, permissions.modules, activeModule]);
 
   const signOutUser = async () => {
-    await signOut(auth);
+    setAuthToken(null);
+    setServerUser(null);
+    setOpsHydrated(false);
+    setTerminalSessionUserId(null);
+    if (firebaseUser) {
+      await signOut(auth);
+    } else {
+      setWorkspaceReady(false);
+      setDb(EMPTY_DB);
+    }
   };
 
   const createAuditLog = (
@@ -807,53 +2057,112 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     summary,
   });
 
+  const persistFirestore = (ops: Parameters<typeof fsWriteBundle>[0], pathLabel: string) => {
+    if (firebaseUser && workspaceOwnerUid) {
+      runAsyncFirestore(fsWriteBundle(ops, pathLabel));
+    }
+  };
+
+  const isDateLocked = (date: string): boolean => {
+    if (!date) return false;
+    return db.dayLocks.some((dl) => dl.date === date && dl.locked);
+  };
+
   const setLanguage = (language: Language) => setPrefs((p) => ({ ...p, language }));
   const setCalendarMode = (calendarMode: CalendarMode) => setPrefs((p) => ({ ...p, calendarMode }));
   const setActiveUserId = (activeUserId: string) => setPrefs((p) => ({ ...p, activeUserId }));
 
+  const signInWithStaffPin: HotelContextValue['signInWithStaffPin'] = (userId, pin) => {
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) {
+      return { ok: false, error: 'User not found.' };
+    }
+    if (!target.active) {
+      return { ok: false, error: 'This user account is deactivated by Admin.' };
+    }
+    const expected = (target.pinCode ?? '').trim();
+    if (!expected) {
+      return { ok: false, error: 'No PIN configured for this staff role. Ask Admin to set one.' };
+    }
+    if (pin.trim() !== expected) {
+      return { ok: false, error: 'Incorrect Staff PIN.' };
+    }
+    setTerminalSessionUserId(target.id);
+    setPrefs((p) => ({ ...p, activeUserId: target.id }));
+    return { ok: true };
+  };
+
+  const clearTerminalRoleLock: HotelContextValue['clearTerminalRoleLock'] = (adminPin) => {
+    const admins = db.users.filter(
+      (u) => u.active && (u.role === 'owner' || u.role === 'itadmin') && (u.pinCode ?? '').trim()
+    );
+    const matched = admins.find((a) => (a.pinCode ?? '').trim() === adminPin.trim());
+    if (!matched) {
+      return { ok: false, error: 'Invalid Owner / IT Admin PIN.' };
+    }
+    setTerminalSessionUserId(null);
+    setPrefs((p) => ({ ...p, activeUserId: matched.id }));
+    return { ok: true };
+  };
+
   const reloadCatalogFromCsv = async (): Promise<number> => {
-    if (!firebaseUser) return 0;
+    if (!isAuthenticated) return 0;
     const catalogItems = await loadHotelCatalogFromCsvs(true);
     if (catalogItems.length === 0) return 0;
 
     const log = createAuditLog(
       'Inventory',
       'UPDATE',
-      `Synchronized ${catalogItems.length} standard hospitality SKUs from Sidama Rediet CSV catalogs`
+      `Synchronized ${catalogItems.length} food, beverage, and hospitality SKUs from Sidama Rediet CSV catalogs`
     );
 
-    const existingMap = new Map(db.inventory.map((i) => [i.id, i]));
-    const ops = catalogItems.map((item) => {
+    const existingMap = new Map(db.inventory.map((i) => [sanitizeId(i.id), i]));
+    const newItems: InventoryItem[] = [];
+    catalogItems.forEach((item) => {
       const sid = sanitizeId(item.id);
-      const isCreate = !existingMap.has(sid);
-      return (batch: Parameters<Parameters<typeof fsWriteBundle>[0][number]>[0]) =>
-        batch.set(
-          doc(firestoreDb, 'inventory', sid),
-          toInventoryPayload(item, firebaseUser.uid, isCreate),
-          { merge: !isCreate }
-        );
+      if (!existingMap.has(sid)) {
+        newItems.push(item);
+      }
     });
 
-    const metaId = getMetaDocId(firebaseUser);
-    ops.push((batch) =>
-      batch.update(doc(firestoreDb, 'hotel_meta', metaId), {
-        catalogHydrated: true,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    ops.push((batch) =>
-      batch.set(
-        doc(firestoreDb, 'audit_logs', sanitizeId(log.id)),
-        toAuditPayload(log, firebaseUser.uid)
-      )
-    );
+    setDb((prev) => ({
+      ...prev,
+      catalogHydrated: true,
+      inventory: [...prev.inventory, ...newItems].sort((a, b) => a.sku.localeCompare(b.sku)),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
 
-    await fsWriteBundle(ops, 'inventory-csv-sync');
+    if (firebaseUser && workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = newItems.map((item) => (batch) =>
+        batch.set(
+          doc(firestoreDb, 'inventory', sanitizeId(item.id)),
+          toInventoryPayload(item, workspaceOwnerUid, true)
+        )
+      );
+      const metaId = getMetaDocId();
+      ops.push((batch) =>
+        batch.update(doc(firestoreDb, 'hotel_meta', metaId), {
+          catalogHydrated: true,
+          catalogAutoSeededV1: true,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      ops.push((batch) =>
+        batch.set(
+          doc(firestoreDb, 'audit_logs', sanitizeId(log.id)),
+          toAuditPayload(log, workspaceOwnerUid)
+        )
+      );
+      await fsWriteBundle(ops, 'inventory-csv-sync');
+    }
+
     return catalogItems.length;
   };
 
   const addInventoryItem: HotelContextValue['addInventoryItem'] = (payload) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return;
+    if (isExcludedCatalogItem(payload.name) || isExcludedCatalogItem(payload.amharicName)) return;
+
     const newItem: InventoryItem = {
       id: sanitizeId(`inv-${Date.now()}`),
       sku: payload.sku.trim(),
@@ -864,9 +2173,14 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       brandOrLocation: payload.brandOrLocation,
       unit: payload.unit,
       stockInUnit: payload.stockInUnit,
-      quantity: payload.quantity,
-      minThreshold: payload.minThreshold,
-      wacCost: payload.unitCost,
+      ...(payload.lifespan ? { lifespan: payload.lifespan.trim() } : {}),
+      ...(payload.assetStatus ? { assetStatus: payload.assetStatus.trim() } : {}),
+      quantity: Math.max(0, payload.quantity),
+      kitchenQty: 0,
+      barQty: 0,
+      jebenaQty: 0,
+      minThreshold: Math.max(0, payload.minThreshold),
+      wacCost: Math.max(0, payload.unitCost),
       layers:
         payload.quantity > 0
           ? [
@@ -894,29 +2208,189 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.set(
               doc(firestoreDb, 'inventory', newItem.id),
-              toInventoryPayload(newItem, firebaseUser.uid, true)
+              toInventoryPayload(newItem, workspaceOwnerUid, true)
             ),
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `inventory/${newItem.id}`
-      )
+      );
+    }
+  };
+
+  const updateInventoryPricing: HotelContextValue['updateInventoryPricing'] = (itemId, payload) => {
+    if (!isAuthenticated) return;
+    const target = db.inventory.find((i) => i.id === itemId);
+    if (!target) return;
+
+    const nextCost = Math.max(0, round2(payload.wacCost));
+    const nextQty =
+      payload.quantity !== undefined ? Math.max(0, round2(payload.quantity)) : target.quantity;
+    const nextMin =
+      payload.minThreshold !== undefined
+        ? Math.max(0, round2(payload.minThreshold))
+        : target.minThreshold;
+    const today = getTodayISO();
+
+    const nextLayers: CostLayer[] =
+      target.layers.length > 0
+        ? target.layers.map((l) => ({ ...l, unitCost: nextCost }))
+        : nextQty > 0
+        ? [
+            {
+              id: sanitizeId(`lay-open-${Date.now()}`),
+              date: today,
+              qtyRemaining: nextQty,
+              unitCost: nextCost,
+              invoiceNo: 'OPENING-PRICE',
+            },
+          ]
+        : [];
+
+    const updatedItem: InventoryItem = {
+      ...target,
+      wacCost: nextCost,
+      quantity: nextQty,
+      minThreshold: nextMin,
+      layers: nextLayers.slice(-LIMITS.LAYERS),
+      lastUpdated: today,
+    };
+
+    const log = createAuditLog(
+      'Inventory',
+      'UPDATE',
+      `Updated price/stock for ${target.name} (${target.sku}): Unit Cost ${nextCost.toLocaleString()} ETB, Main Store Qty ${nextQty} ${target.unit}`
     );
+
+    setDb((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((i) => (i.id === target.id ? updatedItem : i)),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
+              wacCost: updatedItem.wacCost,
+              quantity: updatedItem.quantity,
+              minThreshold: updatedItem.minThreshold,
+              layers: updatedItem.layers,
+              lastUpdated: updatedItem.lastUpdated,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `inventory/${target.id}`
+      );
+    }
+  };
+
+  const updateFixedAsset: HotelContextValue['updateFixedAsset'] = (itemId, payload) => {
+    if (!isAuthenticated) return;
+    const target = db.inventory.find((i) => i.id === itemId);
+    if (!target) return;
+
+    const today = getTodayISO();
+    const nextStatus = payload.assetStatus.trim().slice(0, 60) || target.assetStatus || 'Active';
+    const nextLocation =
+      payload.brandOrLocation !== undefined
+        ? payload.brandOrLocation.trim().slice(0, 120)
+        : target.brandOrLocation;
+    const nextLifespan =
+      payload.lifespan !== undefined
+        ? payload.lifespan.trim().slice(0, 60)
+        : target.lifespan;
+    const nextSubCategory =
+      payload.subCategory !== undefined
+        ? payload.subCategory.trim().slice(0, 120)
+        : target.subCategory;
+    const nextQty =
+      payload.quantity !== undefined ? Math.max(0, round2(payload.quantity)) : target.quantity;
+    const nextCost =
+      payload.wacCost !== undefined ? Math.max(0, round2(payload.wacCost)) : target.wacCost;
+
+    const updatedItem: InventoryItem = {
+      ...target,
+      assetStatus: nextStatus,
+      ...(nextLocation ? { brandOrLocation: nextLocation } : {}),
+      ...(nextLifespan ? { lifespan: nextLifespan } : {}),
+      ...(nextSubCategory ? { subCategory: nextSubCategory } : {}),
+      quantity: nextQty,
+      wacCost: nextCost,
+      lastUpdated: today,
+    };
+
+    const log = createAuditLog(
+      'Store',
+      'UPDATE',
+      `Updated fixed asset ${target.sku} (${target.name}): Status ${nextStatus}${nextLocation ? `, Location ${nextLocation}` : ''}, Qty ${nextQty}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((i) => (i.id === target.id ? updatedItem : i)),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
+              assetStatus: nextStatus,
+              ...(nextLocation ? { brandOrLocation: nextLocation } : {}),
+              ...(nextLifespan ? { lifespan: nextLifespan } : {}),
+              ...(nextSubCategory ? { subCategory: nextSubCategory } : {}),
+              quantity: nextQty,
+              wacCost: nextCost,
+              lastUpdated: today,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `inventory/${target.id}`
+      );
+    }
   };
 
   const recordStockIn: HotelContextValue['recordStockIn'] = (payload) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
     const target = db.inventory.find((i) => i.id === payload.itemId);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'Inventory item not found.' };
+    if (payload.quantity <= 0 || payload.unitPrice <= 0) {
+      return { ok: false, error: 'Quantity and unit price must be greater than zero.' };
+    }
+    const duplicateInv = db.movements.some(
+      (m) =>
+        m.type === 'stock_in' &&
+        m.invoiceNumber?.trim().toLowerCase() === payload.invoiceNumber.trim().toLowerCase() &&
+        m.itemId === target.id
+    );
+    if (duplicateInv) {
+      return {
+        ok: false,
+        error: `Duplicate invoice "${payload.invoiceNumber}" already recorded for ${target.name}.`,
+      };
+    }
 
     const oldQty = target.quantity;
     const oldTotalVal = oldQty * target.wacCost;
@@ -948,7 +2422,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       date: payload.date,
       type: 'stock_in',
       itemId: target.id,
-      itemName: `${target.name} (${target.amharicName})`,
+      itemName: target.name,
       unit: target.unit,
       quantity: payload.quantity,
       unitPrice: payload.unitPrice,
@@ -991,43 +2465,50 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    const ops: Parameters<typeof fsWriteBundle>[0] = [
-      (b) =>
-        b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
-          quantity: updatedItem.quantity,
-          wacCost: updatedItem.wacCost,
-          layers: updatedItem.layers,
-          lastUpdated: updatedItem.lastUpdated,
-          updatedAt: serverTimestamp(),
-        }),
-      (b) =>
-        b.set(
-          doc(firestoreDb, 'movements', movement.id),
-          toMovementPayload(movement, firebaseUser.uid)
-        ),
-      (b) =>
-        b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, firebaseUser.uid)),
-    ];
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (b) =>
+          b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
+            quantity: updatedItem.quantity,
+            wacCost: updatedItem.wacCost,
+            layers: updatedItem.layers,
+            lastUpdated: updatedItem.lastUpdated,
+            updatedAt: serverTimestamp(),
+          }),
+        (b) =>
+          b.set(
+            doc(firestoreDb, 'movements', movement.id),
+            toMovementPayload(movement, workspaceOwnerUid)
+          ),
+        (b) =>
+          b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+      ];
 
-    if (financeExpense) {
-      ops.push((b) =>
-        b.set(
-          doc(firestoreDb, 'transactions', financeExpense.id),
-          toTransactionPayload(financeExpense, firebaseUser.uid, true)
-        )
-      );
+      if (financeExpense) {
+        ops.push((b) =>
+          b.set(
+            doc(firestoreDb, 'transactions', financeExpense.id),
+            toTransactionPayload(financeExpense, workspaceOwnerUid, true)
+          )
+        );
+      }
+
+      persistFirestore(ops, `inventory/${target.id}`);
     }
 
-    runAsyncFirestore(fsWriteBundle(ops, `inventory/${target.id}`));
+    return { ok: true };
   };
 
   const recordStockOut: HotelContextValue['recordStockOut'] = (payload) => {
-    if (!firebaseUser) return { ok: false, error: 'Not signed in.' };
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
     const target = db.inventory.find((i) => i.id === payload.itemId);
     if (!target) return { ok: false, error: 'Item not found.' };
     if (payload.quantity <= 0) return { ok: false, error: 'Quantity must be positive.' };
     if (payload.quantity > target.quantity) {
-      return { ok: false, error: `Insufficient stock. Available: ${target.quantity} ${target.unit}` };
+      return {
+        ok: false,
+        error: `Insufficient Main Store stock. Available: ${target.quantity} ${target.unit}`,
+      };
     }
 
     const { remainingLayers, consumedCost } = consumeFifoLayers(
@@ -1036,6 +2517,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       target.wacCost
     );
     const unitCostUsed = round2(consumedCost / payload.quantity);
+    const needsTwoStepConfirm =
+      payload.department === 'Bar' ||
+      payload.department === 'Kitchen' ||
+      payload.department === 'Jebena Buna';
 
     const updatedItem: InventoryItem = {
       ...target,
@@ -1049,7 +2534,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       date: payload.date,
       type: 'stock_out',
       itemId: target.id,
-      itemName: `${target.name} (${target.amharicName})`,
+      itemName: target.name,
       unit: target.unit,
       quantity: payload.quantity,
       unitPrice: unitCostUsed,
@@ -1061,62 +2546,158 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: new Date().toISOString(),
     };
 
+    const issuedReq: StockRequisition | null = needsTwoStepConfirm
+      ? {
+          id: sanitizeId(`req-dir-${Date.now()}`),
+          date: payload.date,
+          itemId: target.id,
+          itemName: target.name,
+          unit: target.unit,
+          quantity: payload.quantity,
+          estimatedValue: round2(payload.quantity * target.wacCost),
+          department: payload.department,
+          requestTarget: 'storekeeper',
+          requestedBy: payload.staffName.trim() || `${payload.department} Staff`,
+          requestedRole: payload.department === 'Bar' ? 'barman' : 'kitchen',
+          notes: payload.notes?.trim() || 'Direct Store Issue (Pending Confirmation)',
+          status: 'Issued',
+          handledBy: activeUser.name,
+          handledDate: payload.date,
+          createdAt: new Date().toISOString(),
+        }
+      : null;
+
     const log = createAuditLog(
       'Inventory',
-      'CREATE',
-      `Issued ${payload.quantity} ${target.unit} of ${target.name} to ${payload.department} (Staff: ${payload.staffName})`
+      'TRANSFER',
+      needsTwoStepConfirm
+        ? `Issued ${payload.quantity} ${target.unit} of ${target.name} from Main Store -> ${payload.department} (${payload.staffName}) · Pending ${payload.department} Receipt Confirmation`
+        : `Transferred ${payload.quantity} ${target.unit} of ${target.name} from Main Store -> ${payload.department} (Received by: ${payload.staffName})`
     );
 
     setDb((prev) => ({
       ...prev,
       inventory: prev.inventory.map((i) => (i.id === target.id ? updatedItem : i)),
       movements: [movement, ...prev.movements],
+      requisitions: issuedReq ? [issuedReq, ...prev.requisitions] : prev.requisitions,
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
-        [
-          (b) =>
-            b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
-              quantity: updatedItem.quantity,
-              layers: updatedItem.layers,
-              lastUpdated: updatedItem.lastUpdated,
-              updatedAt: serverTimestamp(),
-            }),
-          (b) =>
-            b.set(
-              doc(firestoreDb, 'movements', movement.id),
-              toMovementPayload(movement, firebaseUser.uid)
-            ),
-          (b) =>
-            b.set(
-              doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
-            ),
-        ],
-        `inventory/${target.id}`
-      )
-    );
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (b) =>
+          b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
+            quantity: updatedItem.quantity,
+            layers: updatedItem.layers,
+            lastUpdated: updatedItem.lastUpdated,
+            updatedAt: serverTimestamp(),
+          }),
+        (b) =>
+          b.set(
+            doc(firestoreDb, 'movements', movement.id),
+            toMovementPayload(movement, workspaceOwnerUid)
+          ),
+        (b) =>
+          b.set(
+            doc(firestoreDb, 'audit_logs', log.id),
+            toAuditPayload(log, workspaceOwnerUid)
+          ),
+      ];
+      if (issuedReq) {
+        ops.push((b) =>
+          b.set(
+            doc(firestoreDb, 'requisitions', issuedReq.id),
+            toRequisitionPayload(issuedReq, workspaceOwnerUid, true)
+          )
+        );
+      }
+      persistFirestore(ops, `inventory/${target.id}`);
+    }
 
     return { ok: true };
   };
 
   const recordWastage: HotelContextValue['recordWastage'] = (payload) => {
-    if (!firebaseUser) return { ok: false, error: 'Not signed in.' };
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
     const target = db.inventory.find((i) => i.id === payload.itemId);
     if (!target) return { ok: false, error: 'Item not found.' };
     if (payload.quantity <= 0) return { ok: false, error: 'Quantity must be positive.' };
-    if (payload.quantity > target.quantity) {
-      return { ok: false, error: `Wastage exceeds stock on hand (${target.quantity} ${target.unit}).` };
+
+    const dept: IssueDepartment = payload.department ?? 'Main Store';
+    let nextBar = target.barQty ?? 0;
+    let nextKitchen = target.kitchenQty ?? 0;
+    let nextJebena = target.jebenaQty ?? 0;
+    let nextStore = target.quantity;
+    let storeDeduction = 0;
+
+    if (dept === 'Bar') {
+      const available = round2(nextBar + nextStore);
+      if (payload.quantity > available) {
+        return {
+          ok: false,
+          error: `Wastage exceeds Bar & Store stock on hand (${available} ${target.unit}).`,
+        };
+      }
+      if (nextBar >= payload.quantity) {
+        nextBar = round2(nextBar - payload.quantity);
+      } else {
+        storeDeduction = round2(payload.quantity - nextBar);
+        nextBar = 0;
+        nextStore = round2(nextStore - storeDeduction);
+      }
+    } else if (dept === 'Kitchen') {
+      const available = round2(nextKitchen + nextStore);
+      if (payload.quantity > available) {
+        return {
+          ok: false,
+          error: `Wastage exceeds Kitchen & Store stock on hand (${available} ${target.unit}).`,
+        };
+      }
+      if (nextKitchen >= payload.quantity) {
+        nextKitchen = round2(nextKitchen - payload.quantity);
+      } else {
+        storeDeduction = round2(payload.quantity - nextKitchen);
+        nextKitchen = 0;
+        nextStore = round2(nextStore - storeDeduction);
+      }
+    } else if (dept === 'Jebena Buna') {
+      const available = round2(nextJebena + nextStore);
+      if (payload.quantity > available) {
+        return {
+          ok: false,
+          error: `Wastage exceeds Jebena Buna & Store stock on hand (${available} ${target.unit}).`,
+        };
+      }
+      if (nextJebena >= payload.quantity) {
+        nextJebena = round2(nextJebena - payload.quantity);
+      } else {
+        storeDeduction = round2(payload.quantity - nextJebena);
+        nextJebena = 0;
+        nextStore = round2(nextStore - storeDeduction);
+      }
+    } else {
+      if (payload.quantity > target.quantity) {
+        return {
+          ok: false,
+          error: `Wastage exceeds Main Store stock on hand (${target.quantity} ${target.unit}).`,
+        };
+      }
+      storeDeduction = payload.quantity;
+      nextStore = round2(target.quantity - payload.quantity);
     }
 
-    const { remainingLayers } = consumeFifoLayers(target.layers, payload.quantity, target.wacCost);
+    const { remainingLayers } =
+      storeDeduction > 0
+        ? consumeFifoLayers(target.layers, storeDeduction, target.wacCost)
+        : { remainingLayers: target.layers };
     const lossValue = round2(payload.quantity * target.wacCost);
 
     const updatedItem: InventoryItem = {
       ...target,
-      quantity: round2(target.quantity - payload.quantity),
+      quantity: nextStore,
+      barQty: nextBar,
+      kitchenQty: nextKitchen,
+      jebenaQty: nextJebena,
       layers: remainingLayers.slice(-LIMITS.LAYERS),
       lastUpdated: payload.date,
     };
@@ -1126,11 +2707,12 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       date: payload.date,
       type: 'wastage',
       itemId: target.id,
-      itemName: `${target.name} (${target.amharicName})`,
+      itemName: target.name,
       unit: target.unit,
       quantity: payload.quantity,
       unitPrice: target.wacCost,
       totalValue: lossValue,
+      department: dept,
       wastageReason: payload.wastageReason,
       notes: payload.notes,
       recordedBy: activeUser.name,
@@ -1138,9 +2720,9 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     const log = createAuditLog(
-      'Inventory',
+      dept === 'Bar' ? 'Bar' : dept === 'Kitchen' || dept === 'Jebena Buna' ? 'Kitchen' : 'Inventory',
       'CREATE',
-      `Logged Wastage: ${payload.quantity} ${target.unit} of ${target.name} (${lossValue.toLocaleString()} ETB loss — ${payload.wastageReason})`
+      `Logged ${dept} Wastage: ${payload.quantity} ${target.unit} of ${target.name} (${lossValue.toLocaleString()} ETB loss — ${payload.wastageReason})`
     );
 
     setDb((prev) => ({
@@ -1150,12 +2732,15 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
               quantity: updatedItem.quantity,
+              barQty: updatedItem.barQty ?? 0,
+              kitchenQty: updatedItem.kitchenQty ?? 0,
+              jebenaQty: updatedItem.jebenaQty ?? 0,
               layers: updatedItem.layers,
               lastUpdated: updatedItem.lastUpdated,
               updatedAt: serverTimestamp(),
@@ -1163,35 +2748,42 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (b) =>
             b.set(
               doc(firestoreDb, 'movements', movement.id),
-              toMovementPayload(movement, firebaseUser.uid)
+              toMovementPayload(movement, workspaceOwnerUid)
             ),
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `inventory/${target.id}`
-      )
-    );
+      );
+    }
 
     return { ok: true };
   };
 
   const createRequisition: HotelContextValue['createRequisition'] = (payload) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return;
     const target = db.inventory.find((i) => i.id === payload.itemId);
     if (!target || payload.quantity <= 0) return;
+
+    const resolvedTarget: RequisitionTarget =
+      payload.requestTarget ??
+      (payload.department === 'Main Store' ? 'owner' : 'storekeeper');
+    const resolvedDept: IssueDepartment =
+      resolvedTarget === 'owner' ? 'Main Store' : payload.department;
 
     const req: StockRequisition = {
       id: sanitizeId(`req-${Date.now()}`),
       date: payload.date,
       itemId: target.id,
-      itemName: `${target.name} (${target.amharicName})`,
+      itemName: target.name,
       unit: target.unit,
       quantity: payload.quantity,
       estimatedValue: round2(payload.quantity * target.wacCost),
-      department: payload.department,
+      department: resolvedDept,
+      requestTarget: resolvedTarget,
       requestedBy: activeUser.name,
       requestedRole: activeUser.role,
       notes: payload.notes,
@@ -1199,10 +2791,11 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: new Date().toISOString(),
     };
 
+    const targetLabel = resolvedTarget === 'owner' ? 'Hotel Owner' : 'Storekeeper';
     const log = createAuditLog(
       'Workflow',
       'CREATE',
-      `${activeUser.name} (${activeUser.role}) requested ${req.quantity} ${req.unit} of ${target.name} for ${req.department}`
+      `${activeUser.name} (${activeUser.role}) requested ${req.quantity} ${req.unit} of ${target.name} for ${req.department} -> ${targetLabel}`
     );
 
     setDb((prev) => ({
@@ -1211,27 +2804,27 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.set(
               doc(firestoreDb, 'requisitions', req.id),
-              toRequisitionPayload(req, firebaseUser.uid, true)
+              toRequisitionPayload(req, workspaceOwnerUid, true)
             ),
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `requisitions/${req.id}`
-      )
-    );
+      );
+    }
   };
 
   const fulfillRequisition: HotelContextValue['fulfillRequisition'] = (reqId) => {
-    if (!firebaseUser) return { ok: false, error: 'Not signed in.' };
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
     const req = db.requisitions.find((r) => r.id === reqId);
     if (!req || req.status !== 'Pending') {
       return { ok: false, error: 'Requisition not found or already processed.' };
@@ -1240,10 +2833,79 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!target) {
       return { ok: false, error: 'Inventory item not found.' };
     }
+
+    const isOwnerRequest = req.requestTarget === 'owner' || req.department === 'Main Store';
+    const today = getTodayISO();
+
+    // Tier 1: Storekeeper -> Hotel Owner (Owner authorizes Main Store replenishment; no store deduction)
+    if (isOwnerRequest) {
+      if (!permissions.canApproveOwnerRequests) {
+        return {
+          ok: false,
+          error:
+            prefs.language === 'am'
+              ? 'የስቶር ኪፐር ጥያቄን ማጽደቅ የሚችለው የሆቴሉ ባለቤት (Owner) ብቻ ነው።'
+              : 'Only the Hotel Owner can approve Storekeeper requests.',
+        };
+      }
+
+      const log = createAuditLog(
+        'Workflow',
+        'APPROVE',
+        `Owner (${activeUser.name}) approved Storekeeper request for ${req.quantity} ${target.unit} of ${target.name} (Main Store)`
+      );
+
+      setDb((prev) => ({
+        ...prev,
+        requisitions: prev.requisitions.map((r) =>
+          r.id === reqId
+            ? { ...r, status: 'Issued', handledBy: activeUser.name, handledDate: today }
+            : r
+        ),
+        auditLogs: [log, ...prev.auditLogs],
+      }));
+
+      if (workspaceOwnerUid) {
+        persistFirestore(
+          [
+            (b) =>
+              b.update(doc(firestoreDb, 'requisitions', sanitizeId(reqId)), {
+                status: 'Issued',
+                handledBy: activeUser.name,
+                handledDate: today,
+                updatedAt: serverTimestamp(),
+              }),
+            (b) =>
+              b.set(
+                doc(firestoreDb, 'audit_logs', log.id),
+                toAuditPayload(log, workspaceOwnerUid)
+              ),
+          ],
+          `requisitions/${reqId}`
+        );
+      }
+
+      return { ok: true };
+    }
+
+    // Tier 2: Bar / Kitchen / Cleaning -> Storekeeper (Storekeeper authorizes & hands over from Main Store)
+    if (!permissions.canManageInventory) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? 'የክፍሎች እቃ ርክክብን አውቶራይዝ አድርጎ መስጠት የሚችለው ስቶር ኪፐር ነው።'
+            : 'Only Storekeeper or Management can authorize and issue departmental handovers.',
+      };
+    }
+
     if (req.quantity > target.quantity) {
       return {
         ok: false,
-        error: `Insufficient store stock for ${target.name}. Available: ${target.quantity} ${target.unit}`,
+        error:
+          prefs.language === 'am'
+            ? `በዋና ስቶር ውስጥ በቂ "${target.amharicName || target.name}" የለም። ያለው፡ ${target.quantity} ${target.unit}`
+            : `Insufficient Main Store stock for ${target.name}. Available: ${target.quantity} ${target.unit}`,
       };
     }
 
@@ -1253,7 +2915,6 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       target.wacCost
     );
     const unitCostUsed = round2(consumedCost / req.quantity);
-    const today = getTodayISO();
 
     const updatedItem: InventoryItem = {
       ...target,
@@ -1267,14 +2928,14 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       date: today,
       type: 'stock_out',
       itemId: target.id,
-      itemName: `${target.name} (${target.amharicName})`,
+      itemName: target.name,
       unit: target.unit,
       quantity: req.quantity,
       unitPrice: unitCostUsed,
       totalValue: round2(req.quantity * target.wacCost),
       department: req.department,
       staffName: req.requestedBy,
-      notes: `Fulfilled Requisition ${req.id}${req.notes ? ` · ${req.notes}` : ''}`,
+      notes: `Handover ${req.id}${req.notes ? ` · ${req.notes}` : ''}`,
       recordedBy: activeUser.name,
       createdAt: new Date().toISOString(),
     };
@@ -1282,7 +2943,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const log = createAuditLog(
       'Workflow',
       'APPROVE',
-      `Store Keeper (${activeUser.name}) issued ${req.quantity} ${target.unit} of ${target.name} to ${req.requestedBy} (${req.department})`
+      `Storekeeper (${activeUser.name}) issued ${req.quantity} ${target.unit} of ${target.name} to ${req.department} (${req.requestedBy}) · Pending ${req.department} Confirmation`
     );
 
     setDb((prev) => ({
@@ -1297,8 +2958,8 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
@@ -1310,7 +2971,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (b) =>
             b.set(
               doc(firestoreDb, 'movements', movement.id),
-              toMovementPayload(movement, firebaseUser.uid)
+              toMovementPayload(movement, workspaceOwnerUid)
             ),
           (b) =>
             b.update(doc(firestoreDb, 'requisitions', sanitizeId(reqId)), {
@@ -1322,25 +2983,44 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `requisitions/${reqId}`
-      )
-    );
+      );
+    }
 
     return { ok: true };
   };
 
   const rejectRequisition: HotelContextValue['rejectRequisition'] = (reqId) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
     const req = db.requisitions.find((r) => r.id === reqId);
-    if (!req || req.status !== 'Pending') return;
+    if (!req || req.status !== 'Pending') {
+      return { ok: false, error: 'Requisition not found or already processed.' };
+    }
+    const isOwnerRequest = req.requestTarget === 'owner' || req.department === 'Main Store';
+    if (isOwnerRequest && !permissions.canApproveOwnerRequests) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? 'የስቶር ኪፐር ጥያቄን ውድቅ ማድረግ የሚችለው የሆቴሉ ባለቤት ብቻ ነው።'
+            : 'Only the Hotel Owner can reject Storekeeper requests.',
+      };
+    }
+    if (!isOwnerRequest && !permissions.canManageInventory) {
+      return {
+        ok: false,
+        error: 'Only Storekeeper or Management can reject departmental handovers.',
+      };
+    }
+
     const today = getTodayISO();
     const log = createAuditLog(
       'Workflow',
       'REJECT',
-      `Rejected requisition for ${req.quantity} ${req.unit} of ${req.itemName} requested by ${req.requestedBy}`
+      `Rejected handover request for ${req.quantity} ${req.unit} of ${req.itemName} requested by ${req.requestedBy}`
     );
 
     setDb((prev) => ({
@@ -1353,8 +3033,8 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.update(doc(firestoreDb, 'requisitions', sanitizeId(reqId)), {
@@ -1366,16 +3046,2444 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `requisitions/${reqId}`
-      )
+      );
+    }
+
+    return { ok: true };
+  };
+
+  // =========================================================================
+  // POS Direct Orders, Kitchen/Bar KDS & Menu Actions
+  // =========================================================================
+
+  const computeBillSubtotal = (billId: string, ordersList: PosOrder[]): number => {
+    return round2(
+      ordersList
+        .filter((o) => o.billId === billId)
+        .flatMap((o) => o.items)
+        .filter((it) => it.status !== 'Voided')
+        .reduce((sum, it) => sum + it.quantity * it.unitPrice, 0)
     );
   };
 
+  const placeTableOrder: HotelContextValue['placeTableOrder'] = ({
+    billId: existingBillIdArg,
+    orderLabel,
+    items,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!items || items.length === 0) return { ok: false, error: 'Add at least one menu item.' };
+
+    const nowIso = new Date().toISOString();
+    const ticketItems: OrderTicketItem[] = [];
+    for (const line of items) {
+      const menu = db.menuItems.find((m) => m.id === line.menuItemId);
+      if (!menu || !menu.available || line.quantity <= 0) continue;
+      ticketItems.push({
+        id: sanitizeId(`tkt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+        menuItemId: menu.id,
+        code: menu.code,
+        name: menu.name,
+        amharicName: menu.amharicName,
+        station: menu.station === 'bar' ? 'bar' : 'kitchen',
+        quantity: Math.max(1, Math.round(line.quantity)),
+        unitPrice: menu.price,
+        notes: line.notes?.trim() || undefined,
+        status: 'Pending',
+      });
+    }
+
+    if (ticketItems.length === 0) {
+      return { ok: false, error: 'No valid available items selected.' };
+    }
+
+    const existingBill = existingBillIdArg
+      ? db.bills.find(
+          (b) =>
+            b.id === existingBillIdArg &&
+            (b.status === 'Open' || b.status === 'Bill Requested')
+        )
+      : undefined;
+
+    const billId = existingBill?.id ?? sanitizeId(`bill-${Date.now()}`);
+    const billNumber = existingBill?.billNumber ?? `SRH-${Date.now().toString().slice(-5)}`;
+    const resolvedLabel = (
+      orderLabel?.trim() ||
+      existingBill?.tableName ||
+      `Direct #${billNumber.slice(-4)}`
+    ).slice(0, 80);
+
+    const order: PosOrder = {
+      id: sanitizeId(`ord-${Date.now()}`),
+      billId,
+      tableId: 'direct',
+      tableName: resolvedLabel,
+      waiterName: existingBill?.waiterName || activeUser.name,
+      createdAt: nowIso,
+      items: ticketItems,
+    };
+
+    const nextOrders = [order, ...db.orders];
+    const subtotal = computeBillSubtotal(billId, nextOrders);
+    const discountAmount = existingBill?.discountAmount ?? 0;
+    const totalAmount = Math.max(0, round2(subtotal - discountAmount));
+
+    const nextBill: PosBill = existingBill
+      ? {
+          ...existingBill,
+          subtotal,
+          totalAmount,
+          updatedAt: nowIso,
+        }
+      : {
+          id: billId,
+          billNumber,
+          tableId: 'direct',
+          tableName: resolvedLabel,
+          waiterName: activeUser.name,
+          status: 'Open',
+          subtotal,
+          discountAmount: 0,
+          totalAmount,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+    const kitchenCount = ticketItems.filter((i) => i.station === 'kitchen').length;
+    const barCount = ticketItems.filter((i) => i.station === 'bar').length;
+    const log = createAuditLog(
+      'POS',
+      'CREATE',
+      `Order ${order.id} (${resolvedLabel}): ${kitchenCount} Kitchen item(s), ${barCount} Bar item(s) — Bill ${nextBill.billNumber} (${totalAmount.toLocaleString()} ETB)`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      tables: [],
+      bills: existingBill
+        ? prev.bills.map((b) => (b.id === billId ? nextBill : b))
+        : [nextBill, ...prev.bills],
+      orders: [order, ...prev.orders],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      // Ensure bill exists BEFORE pos_order (security rules check existsAfter pos_bills)
+      persistFirestore(
+        [
+          (b) =>
+            existingBill
+              ? b.update(doc(firestoreDb, 'pos_bills', sanitizeId(nextBill.id)), {
+                  subtotal: nextBill.subtotal,
+                  totalAmount: nextBill.totalAmount,
+                  updatedAt: serverTimestamp(),
+                })
+              : b.set(
+                  doc(firestoreDb, 'pos_bills', sanitizeId(nextBill.id)),
+                  toPosBillPayload(nextBill, workspaceOwnerUid, true)
+                ),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'pos_orders', sanitizeId(order.id)),
+              toPosOrderPayload(order, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `pos_orders/${order.id}`
+      );
+    }
+
+    return { ok: true, billId };
+  };
+
+  const updateOrderItemStatus: HotelContextValue['updateOrderItemStatus'] = (
+    orderId,
+    ticketItemId,
+    status
+  ) => {
+    if (!isAuthenticated) return;
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) return;
+    const targetItem = order.items.find((it) => it.id === ticketItemId);
+    if (!targetItem || targetItem.status === 'Voided') return;
+
+    const updatedItems = order.items.map((it) =>
+      it.id === ticketItemId ? { ...it, status } : it
+    );
+    const log = createAuditLog(
+      targetItem.station === 'bar' ? 'Bar' : 'Kitchen',
+      'UPDATE',
+      `${targetItem.station === 'bar' ? 'Bar' : 'Kitchen'} updated ${order.tableName} (${targetItem.quantity}x ${targetItem.name}) -> ${status}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) => (o.id === orderId ? { ...o, items: updatedItems } : o)),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const sanitizedOrder = toPosOrderPayload(
+        { ...order, items: updatedItems },
+        workspaceOwnerUid,
+        false
+      );
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'pos_orders', sanitizeId(orderId)), {
+              items: sanitizedOrder.items,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `pos_orders/${orderId}`
+      );
+    }
+  };
+
+  const requestTableBill: HotelContextValue['requestTableBill'] = (billOrTableId) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const bill = db.bills.find(
+      (b) =>
+        (b.id === billOrTableId || b.tableId === billOrTableId) &&
+        (b.status === 'Open' || b.status === 'Bill Requested')
+    );
+    if (!bill) {
+      return { ok: false, error: 'No active open bill found.' };
+    }
+    if (bill.status === 'Bill Requested') {
+      return { ok: true };
+    }
+
+    const nowIso = new Date().toISOString();
+    const log = createAuditLog(
+      'POS',
+      'UPDATE',
+      `${activeUser.name} requested Bill ${bill.billNumber} (${bill.tableName}) — ${bill.totalAmount.toLocaleString()} ETB`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bills: prev.bills.map((b) =>
+        b.id === bill.id ? { ...b, status: 'Bill Requested', updatedAt: nowIso } : b
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'pos_bills', sanitizeId(bill.id)), {
+              status: 'Bill Requested',
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `pos_bills/${bill.id}`
+      );
+    }
+    return { ok: true };
+  };
+
+  const voidOrderItem: HotelContextValue['voidOrderItem'] = ({
+    orderId,
+    ticketItemId,
+    reason,
+    approvedBy,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!reason.trim()) return { ok: false, error: 'Void reason is required.' };
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) return { ok: false, error: 'Order ticket not found.' };
+    const bill = db.bills.find((b) => b.id === order.billId);
+    if (!bill || bill.status === 'Paid') {
+      return { ok: false, error: 'Cannot void items on a closed/paid bill.' };
+    }
+    const targetItem = order.items.find((it) => it.id === ticketItemId);
+    if (!targetItem || targetItem.status === 'Voided') {
+      return { ok: false, error: 'Ticket item already voided.' };
+    }
+
+    const nextItems = order.items.map((it) =>
+      it.id === ticketItemId
+        ? {
+            ...it,
+            status: 'Voided' as TicketItemStatus,
+            voidReason: reason.trim(),
+            voidedBy: approvedBy,
+          }
+        : it
+    );
+    const nextOrders = db.orders.map((o) =>
+      o.id === orderId ? { ...o, items: nextItems } : o
+    );
+    const nextSubtotal = computeBillSubtotal(bill.id, nextOrders);
+    const nextDiscount = Math.min(bill.discountAmount, nextSubtotal);
+    const nextTotal = Math.max(0, round2(nextSubtotal - nextDiscount));
+    const nowIso = new Date().toISOString();
+
+    const log = createAuditLog(
+      'POS',
+      'VOID',
+      `VOIDED ${targetItem.quantity}x ${targetItem.name} on ${bill.billNumber} (${order.tableName}) — Reason: "${reason.trim()}" · Approved by: ${approvedBy}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      orders: nextOrders,
+      bills: prev.bills.map((b) =>
+        b.id === bill.id
+          ? {
+              ...b,
+              subtotal: nextSubtotal,
+              discountAmount: nextDiscount,
+              totalAmount: nextTotal,
+              updatedAt: nowIso,
+            }
+          : b
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const sanitizedOrder = toPosOrderPayload({ ...order, items: nextItems }, workspaceOwnerUid, false);
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'pos_orders', sanitizeId(orderId)), {
+              items: sanitizedOrder.items,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.update(doc(firestoreDb, 'pos_bills', sanitizeId(bill.id)), {
+              subtotal: nextSubtotal,
+              discountAmount: nextDiscount,
+              totalAmount: nextTotal,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `pos_bills/${bill.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const applyBillDiscount: HotelContextValue['applyBillDiscount'] = ({
+    billId,
+    discountAmount,
+    reason,
+    approvedBy,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const bill = db.bills.find((b) => b.id === billId);
+    if (!bill || bill.status === 'Paid') {
+      return { ok: false, error: 'Bill not found or already closed.' };
+    }
+    if (discountAmount < 0 || discountAmount > bill.subtotal) {
+      return {
+        ok: false,
+        error: `Discount must be between 0 and ${bill.subtotal.toLocaleString()} ETB.`,
+      };
+    }
+    if (!reason.trim()) return { ok: false, error: 'Discount reason is required.' };
+
+    const nextDiscount = round2(discountAmount);
+    const nextTotal = Math.max(0, round2(bill.subtotal - nextDiscount));
+    const nowIso = new Date().toISOString();
+
+    const log = createAuditLog(
+      'POS',
+      'DISCOUNT',
+      `Applied ${nextDiscount.toLocaleString()} ETB discount on ${bill.billNumber} (${bill.tableName}) — Reason: "${reason.trim()}" · Approved by: ${approvedBy}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bills: prev.bills.map((b) =>
+        b.id === billId
+          ? {
+              ...b,
+              discountAmount: nextDiscount,
+              discountReason: reason.trim(),
+              approvedBy,
+              totalAmount: nextTotal,
+              updatedAt: nowIso,
+            }
+          : b
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'pos_bills', sanitizeId(billId)), {
+              discountAmount: nextDiscount,
+              discountReason: reason.trim(),
+              approvedBy,
+              totalAmount: nextTotal,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `pos_bills/${billId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const settleTableBill: HotelContextValue['settleTableBill'] = ({ billId, paymentMethod }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const bill = db.bills.find((b) => b.id === billId);
+    if (!bill) return { ok: false, error: 'Bill not found.' };
+    if (bill.status === 'Paid') return { ok: false, error: 'Bill is already paid.' };
+
+    const billOrders = db.orders.filter((o) => o.billId === bill.id);
+    const activeTicketItems = billOrders
+      .flatMap((o) => o.items)
+      .filter((it) => it.status !== 'Voided');
+
+    if (activeTicketItems.length === 0) {
+      return { ok: false, error: 'Cannot settle a bill with zero active items.' };
+    }
+
+    // Calculate food vs beverage revenue split for Finance ledger accuracy
+    const foodGross = activeTicketItems
+      .filter((i) => i.station === 'kitchen')
+      .reduce((s, i) => s + i.quantity * i.unitPrice, 0);
+    const barGross = activeTicketItems
+      .filter((i) => i.station === 'bar')
+      .reduce((s, i) => s + i.quantity * i.unitPrice, 0);
+    const totalGross = foodGross + barGross;
+    const foodNet =
+      totalGross > 0 ? round2(bill.totalAmount * (foodGross / totalGross)) : bill.totalAmount;
+    const barNet = round2(Math.max(0, bill.totalAmount - foodNet));
+
+    // Auto-deduct recipe ingredients from Kitchen / Bar department stock (fallback to Store)
+    const kitchenNeed = new Map<string, number>();
+    const barNeed = new Map<string, number>();
+    for (const ticketItem of activeTicketItems) {
+      const menu = db.menuItems.find((m) => m.id === ticketItem.menuItemId);
+      if (!menu) continue;
+      const targetMap = ticketItem.station === 'bar' ? barNeed : kitchenNeed;
+      for (const ing of menu.recipe) {
+        const qtyNeeded = ing.quantityPerUnit * ticketItem.quantity;
+        targetMap.set(
+          ing.inventoryItemId,
+          round2((targetMap.get(ing.inventoryItemId) ?? 0) + qtyNeeded)
+        );
+      }
+    }
+
+    const today = getTodayISO();
+    const modifiedInventory: InventoryItem[] = [];
+    const nextInventory = db.inventory.map((inv) => {
+      const kUse = kitchenNeed.get(inv.id) ?? 0;
+      const bUse = barNeed.get(inv.id) ?? 0;
+      if (kUse <= 0 && bUse <= 0) return inv;
+
+      let nextK = inv.kitchenQty ?? 0;
+      let nextB = inv.barQty ?? 0;
+      let nextStore = inv.quantity;
+
+      if (kUse > 0) {
+        if (nextK >= kUse) {
+          nextK = round2(nextK - kUse);
+        } else {
+          const remainder = round2(kUse - nextK);
+          nextK = 0;
+          nextStore = round2(Math.max(0, nextStore - remainder));
+        }
+      }
+
+      if (bUse > 0) {
+        if (nextB >= bUse) {
+          nextB = round2(nextB - bUse);
+        } else {
+          const remainder = round2(bUse - nextB);
+          nextB = 0;
+          nextStore = round2(Math.max(0, nextStore - remainder));
+        }
+      }
+
+      const updated: InventoryItem = {
+        ...inv,
+        quantity: nextStore,
+        kitchenQty: nextK,
+        barQty: nextB,
+        lastUpdated: today,
+      };
+      modifiedInventory.push(updated);
+      return updated;
+    });
+
+    const nowIso = new Date().toISOString();
+    const paidBill: PosBill = {
+      ...bill,
+      status: 'Paid',
+      paymentMethod,
+      paidAt: nowIso,
+      cashierName: activeUser.name,
+      updatedAt: nowIso,
+    };
+
+    const newTransactions: FinancialTransaction[] = [];
+    if (foodNet > 0) {
+      newTransactions.push({
+        id: sanitizeId(`tx-pos-f-${Date.now()}`),
+        date: today,
+        type: 'income',
+        category: 'Restaurant / Food Sales',
+        description: `POS Bill ${bill.billNumber} (${bill.tableName}) — Kitchen Food Sales`,
+        amount: foodNet,
+        paymentMethod,
+        referenceNo: bill.billNumber,
+        status: 'Approved',
+        recordedBy: activeUser.name,
+        approvedBy: activeUser.name,
+        createdAt: nowIso,
+      });
+    }
+    if (barNet > 0) {
+      newTransactions.push({
+        id: sanitizeId(`tx-pos-b-${Date.now() + 1}`),
+        date: today,
+        type: 'income',
+        category: 'Bar / Beverage Sales',
+        description: `POS Bill ${bill.billNumber} (${bill.tableName}) — Bar & Beverage Sales`,
+        amount: barNet,
+        paymentMethod,
+        referenceNo: bill.billNumber,
+        status: 'Approved',
+        recordedBy: activeUser.name,
+        approvedBy: activeUser.name,
+        createdAt: nowIso,
+      });
+    }
+
+    const log = createAuditLog(
+      'POS',
+      'APPROVE',
+      `Settled ${bill.billNumber} (${bill.tableName}): ${bill.totalAmount.toLocaleString()} ETB via ${paymentMethod} · Auto-deducted ${modifiedInventory.length} recipe stock item(s)`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      tables: [],
+      bills: prev.bills.map((b) => (b.id === bill.id ? paidBill : b)),
+      inventory: nextInventory,
+      transactions: [...newTransactions, ...prev.transactions],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (b) =>
+          b.update(doc(firestoreDb, 'pos_bills', sanitizeId(bill.id)), {
+            status: 'Paid',
+            paymentMethod,
+            paidAt: nowIso,
+            cashierName: activeUser.name,
+            updatedAt: serverTimestamp(),
+          }),
+        ...modifiedInventory.map(
+          (inv) =>
+            (b: Parameters<typeof fsWriteBundle>[0][number] extends (x: infer B) => void ? B : never) =>
+              b.update(doc(firestoreDb, 'inventory', sanitizeId(inv.id)), {
+                quantity: inv.quantity,
+                kitchenQty: inv.kitchenQty ?? 0,
+                barQty: inv.barQty ?? 0,
+                lastUpdated: inv.lastUpdated,
+                updatedAt: serverTimestamp(),
+              })
+        ),
+        ...newTransactions.map(
+          (tx) =>
+            (b: Parameters<typeof fsWriteBundle>[0][number] extends (x: infer B) => void ? B : never) =>
+              b.set(
+                doc(firestoreDb, 'transactions', sanitizeId(tx.id)),
+                toTransactionPayload(tx, workspaceOwnerUid, true)
+              )
+        ),
+        (b) =>
+          b.set(
+            doc(firestoreDb, 'audit_logs', log.id),
+            toAuditPayload(log, workspaceOwnerUid)
+          ),
+      ];
+      persistFirestore(ops, `pos_bills/${bill.id}`);
+    }
+
+    return { ok: true, bill: paidBill };
+  };
+
+  const upsertMenuItem: HotelContextValue['upsertMenuItem'] = (payload) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!payload.code.trim() || !payload.name.trim()) {
+      return { ok: false, error: 'Menu code and item name are required.' };
+    }
+    if (payload.price <= 0) {
+      return { ok: false, error: 'Selling price must be greater than zero.' };
+    }
+    if (isExcludedMenuItem(payload.name, payload.amharicName, payload.category)) {
+      return {
+        ok: false,
+        error:
+          'Tea, plain milk, hot chocolate, juices, raw butchery shop entries, and room/hall rentals are excluded from the QR menu.',
+      };
+    }
+    const dupCode = db.menuItems.some(
+      (m) => m.id !== payload.id && m.code.toLowerCase() === payload.code.trim().toLowerCase()
+    );
+    if (dupCode) {
+      return { ok: false, error: `Menu code "${payload.code.trim()}" already exists.` };
+    }
+
+    const normalizedCategory = normalizeMenuCategory(payload.category, payload.name, payload.station);
+    const nextStation: OrderStation =
+      normalizedCategory === 'Coffee Only' || payload.station === 'jebena_buna'
+        ? 'jebena_buna'
+        : payload.station === 'bar'
+        ? 'bar'
+        : 'kitchen';
+    const nextItem: MenuItem = {
+      id: payload.id ? sanitizeId(payload.id) : sanitizeId(`mnu-${Date.now()}`),
+      code: payload.code.trim().toUpperCase(),
+      name: payload.name.trim(),
+      amharicName: payload.amharicName.trim() || payload.name.trim(),
+      category: normalizedCategory,
+      station: nextStation,
+      price: round2(payload.price),
+      available: payload.available,
+      recipe: payload.recipe.filter((r) => r.inventoryItemId && r.quantityPerUnit > 0),
+    };
+
+    const isUpdate = Boolean(payload.id && db.menuItems.some((m) => m.id === nextItem.id));
+    const log = createAuditLog(
+      'Menu',
+      isUpdate ? 'UPDATE' : 'CREATE',
+      `${isUpdate ? 'Updated' : 'Added'} menu item ${nextItem.code} (${nextItem.name}) -> ${nextItem.station.toUpperCase()} @ ${nextItem.price} ETB`
+    );
+
+    const nextMenuItems = isUpdate
+      ? db.menuItems.map((m) => (m.id === nextItem.id ? nextItem : m))
+      : [...db.menuItems, nextItem].sort((a, b) => a.code.localeCompare(b.code));
+
+    const nextDbState: HotelDatabase = {
+      ...db,
+      menuItems: nextMenuItems,
+      auditLogs: [log, ...db.auditLogs],
+    };
+
+    setDb(nextDbState);
+
+    if (authToken && !firebaseUser) {
+      fetch('/api/ops/state', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ state: nextDbState }),
+      }).catch(() => {});
+    }
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'menu_items', sanitizeId(nextItem.id)),
+              toMenuItemPayload(nextItem, workspaceOwnerUid)
+            ),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `menu_items/${nextItem.id}`
+      );
+      syncPublicMenuCatalog(nextMenuItems, workspaceOwnerUid).catch(() => {});
+    }
+
+    return { ok: true };
+  };
+
+  const toggleMenuAvailability: HotelContextValue['toggleMenuAvailability'] = (menuId) => {
+    if (!isAuthenticated) return;
+    const item = db.menuItems.find((m) => m.id === menuId);
+    if (!item) return;
+    const nextItem: MenuItem = { ...item, available: !item.available };
+    const log = createAuditLog(
+      'Menu',
+      'UPDATE',
+      `Marked ${item.name} (${item.code}) as ${nextItem.available ? 'Available' : 'Out of Stock'}`
+    );
+
+    const nextMenuItems = db.menuItems.map((m) => (m.id === menuId ? nextItem : m));
+    const nextDbState: HotelDatabase = {
+      ...db,
+      menuItems: nextMenuItems,
+      auditLogs: [log, ...db.auditLogs],
+    };
+
+    setDb(nextDbState);
+
+    if (authToken && !firebaseUser) {
+      fetch('/api/ops/state', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ state: nextDbState }),
+      }).catch(() => {});
+    }
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'menu_items', sanitizeId(menuId)),
+              toMenuItemPayload(nextItem, workspaceOwnerUid)
+            ),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `menu_items/${menuId}`
+      );
+      syncPublicMenuCatalog(nextMenuItems, workspaceOwnerUid).catch(() => {});
+    }
+  };
+
+  // =========================================================================
+  // 8-Module Operational Workflows
+  // =========================================================================
+
+  const createStorePurchase: HotelContextValue['createStorePurchase'] = (payload) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const item = db.inventory.find((i) => i.id === payload.itemId);
+    if (!item) return { ok: false, error: 'Inventory item not found.' };
+    if (payload.quantity <= 0 || payload.unitCost <= 0) {
+      return { ok: false, error: 'Quantity and unit cost must be greater than zero.' };
+    }
+
+    const totalCost = round2(payload.quantity * payload.unitCost);
+    const nowIso = new Date().toISOString();
+    const purchase: StorePurchase = {
+      id: sanitizeId(`sp-${Date.now()}`),
+      date: payload.date || getTodayISO(),
+      itemId: item.id,
+      itemName: item.name,
+      unit: item.unit,
+      quantity: round2(payload.quantity),
+      unitCost: round2(payload.unitCost),
+      totalCost,
+      supplierName: payload.supplierName.trim() || 'Local Market',
+      invoiceNumber: payload.invoiceNumber?.trim() || undefined,
+      recordedBy: activeUser.name,
+      status: 'Pending Store Receipt',
+      notes: payload.notes?.trim() || undefined,
+      createdAt: nowIso,
+    };
+
+    const financeTx: FinancialTransaction | null = payload.postExpenseToFinance
+      ? {
+          id: sanitizeId(`tx-sp-${Date.now()}`),
+          date: purchase.date,
+          type: 'expense',
+          category: 'Stock Purchase',
+          description: `Store Purchase: ${purchase.quantity} ${purchase.unit} of ${purchase.itemName} (${purchase.supplierName})`,
+          amount: totalCost,
+          paymentMethod: payload.paymentMethod ?? 'Cash',
+          referenceNo: purchase.invoiceNumber || purchase.id.toUpperCase(),
+          status: permissions.canApproveExpenses ? 'Approved' : 'Pending',
+          recordedBy: activeUser.name,
+          approvedBy: permissions.canApproveExpenses ? activeUser.name : undefined,
+          createdAt: nowIso,
+        }
+      : null;
+
+    const log = createAuditLog(
+      'Owner/Manager',
+      'CREATE',
+      `${activeUser.name} ordered ${purchase.quantity} ${purchase.unit} of ${purchase.itemName} (${totalCost.toLocaleString()} ETB) -> Pending Store Receipt`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      storePurchases: [purchase, ...prev.storePurchases],
+      transactions: financeTx ? [financeTx, ...prev.transactions] : prev.transactions,
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (b) =>
+          b.set(
+            doc(firestoreDb, 'store_purchases', purchase.id),
+            toStorePurchasePayload(purchase, workspaceOwnerUid, true)
+          ),
+        (b) =>
+          b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+      ];
+      if (financeTx) {
+        ops.push((b) =>
+          b.set(
+            doc(firestoreDb, 'transactions', financeTx.id),
+            toTransactionPayload(financeTx, workspaceOwnerUid, true)
+          )
+        );
+      }
+      persistFirestore(ops, `store_purchases/${purchase.id}`);
+    }
+
+    return { ok: true };
+  };
+
+  const receiveStorePurchase: HotelContextValue['receiveStorePurchase'] = (purchaseId) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const purchase = db.storePurchases.find((p) => p.id === purchaseId);
+    if (!purchase || purchase.status !== 'Pending Store Receipt') {
+      return { ok: false, error: 'Purchase not found or already received.' };
+    }
+    const target = db.inventory.find((i) => i.id === purchase.itemId);
+    if (!target) return { ok: false, error: 'Inventory item not found.' };
+
+    const today = getTodayISO();
+    const oldVal = target.quantity * target.wacCost;
+    const newQty = round2(target.quantity + purchase.quantity);
+    const newWac = newQty > 0 ? round2((oldVal + purchase.totalCost) / newQty) : purchase.unitCost;
+    const nextLayers: CostLayer[] = [
+      ...target.layers,
+      {
+        id: sanitizeId(`lay-sp-${Date.now()}`),
+        date: today,
+        qtyRemaining: purchase.quantity,
+        unitCost: purchase.unitCost,
+        invoiceNo: purchase.invoiceNumber || purchase.id,
+      },
+    ].slice(-LIMITS.LAYERS);
+
+    const updatedItem: InventoryItem = {
+      ...target,
+      quantity: newQty,
+      wacCost: newWac,
+      layers: nextLayers,
+      lastUpdated: today,
+    };
+
+    const movement: StockMovement = {
+      id: sanitizeId(`mov-sp-${Date.now()}`),
+      date: today,
+      type: 'stock_in',
+      itemId: target.id,
+      itemName: target.name,
+      unit: target.unit,
+      quantity: purchase.quantity,
+      unitPrice: purchase.unitCost,
+      totalValue: purchase.totalCost,
+      supplierName: purchase.supplierName,
+      invoiceNumber: purchase.invoiceNumber || purchase.id,
+      recordedBy: activeUser.name,
+      createdAt: new Date().toISOString(),
+    };
+
+    const log = createAuditLog(
+      'Store',
+      'APPROVE',
+      `Storekeeper (${activeUser.name}) received ${purchase.quantity} ${target.unit} of ${target.name} into Main Store`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      storePurchases: prev.storePurchases.map((p) =>
+        p.id === purchaseId
+          ? { ...p, status: 'Received', receivedBy: activeUser.name, receivedDate: today }
+          : p
+      ),
+      inventory: prev.inventory.map((i) => (i.id === target.id ? updatedItem : i)),
+      movements: [movement, ...prev.movements],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'store_purchases', sanitizeId(purchaseId)), {
+              status: 'Received',
+              receivedBy: activeUser.name,
+              receivedDate: today,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.update(doc(firestoreDb, 'inventory', sanitizeId(target.id)), {
+              quantity: updatedItem.quantity,
+              wacCost: updatedItem.wacCost,
+              layers: updatedItem.layers,
+              lastUpdated: updatedItem.lastUpdated,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'movements', movement.id),
+              toMovementPayload(movement, workspaceOwnerUid)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `store_purchases/${purchaseId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const submitStoreReconciliation: HotelContextValue['submitStoreReconciliation'] = ({
+    periodLabel,
+    physicalStockValue,
+    varianceNote,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const today = getTodayISO();
+    const totalStockInValue = round2(
+      db.movements.filter((m) => m.type === 'stock_in').reduce((s, m) => s + m.totalValue, 0)
+    );
+    const totalStockOutValue = round2(
+      db.movements.filter((m) => m.type === 'stock_out').reduce((s, m) => s + m.totalValue, 0)
+    );
+    const remainingStoreValue = round2(
+      db.inventory.reduce((s, i) => s + i.quantity * i.wacCost, 0)
+    );
+
+    const hasPhysical =
+      typeof physicalStockValue === 'number' && !Number.isNaN(physicalStockValue) && physicalStockValue >= 0;
+    const roundedPhysical = hasPhysical ? round2(physicalStockValue) : undefined;
+    const varianceAmount =
+      roundedPhysical !== undefined ? round2(roundedPhysical - remainingStoreValue) : undefined;
+
+    const rec: StoreReconciliation = {
+      id: sanitizeId(`rec-${Date.now()}`),
+      date: today,
+      periodLabel: periodLabel.trim() || `Store Settlement (${today})`,
+      totalStockInValue,
+      totalStockOutValue,
+      remainingStoreValue,
+      ...(roundedPhysical !== undefined ? { physicalStockValue: roundedPhysical } : {}),
+      ...(varianceAmount !== undefined ? { varianceAmount } : {}),
+      varianceNote: varianceNote?.trim() || undefined,
+      submittedBy: activeUser.name,
+      submittedRole: activeUser.role,
+      status: 'Pending Confirmation',
+      createdAt: new Date().toISOString(),
+    };
+
+    const varianceLogPart =
+      varianceAmount !== undefined
+        ? `, Physical: ${roundedPhysical!.toLocaleString()} ETB, Variance: ${varianceAmount >= 0 ? '+' : ''}${varianceAmount.toLocaleString()} ETB`
+        : '';
+
+    const log = createAuditLog(
+      'Store',
+      'CREATE',
+      `${activeUser.name} submitted Store reconciliation (${rec.periodLabel}) — System Stock: ${remainingStoreValue.toLocaleString()} ETB${varianceLogPart}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      storeReconciliations: [rec, ...prev.storeReconciliations],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'store_reconciliations', rec.id),
+              toStoreReconciliationPayload(rec, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `store_reconciliations/${rec.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const confirmStoreReconciliation: HotelContextValue['confirmStoreReconciliation'] = (
+    reconciliationId
+  ) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const rec = db.storeReconciliations.find((r) => r.id === reconciliationId);
+    if (!rec || rec.status !== 'Pending Confirmation') {
+      return { ok: false, error: 'Reconciliation record not found or already confirmed.' };
+    }
+    const today = getTodayISO();
+    const log = createAuditLog(
+      'Owner/Manager',
+      'APPROVE',
+      `${activeUser.name} reconciled store accounts (${rec.periodLabel}) — ${rec.remainingStoreValue.toLocaleString()} ETB`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      storeReconciliations: prev.storeReconciliations.map((r) =>
+        r.id === reconciliationId
+          ? { ...r, status: 'Reconciled', confirmedBy: activeUser.name, confirmedDate: today }
+          : r
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'store_reconciliations', sanitizeId(reconciliationId)), {
+              status: 'Reconciled',
+              confirmedBy: activeUser.name,
+              confirmedDate: today,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `store_reconciliations/${reconciliationId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const confirmRequisitionReceipt: HotelContextValue['confirmRequisitionReceipt'] = (reqId) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const req = db.requisitions.find((r) => r.id === reqId);
+    if (!req || req.status !== 'Issued') {
+      return { ok: false, error: 'Issued handover not found or already confirmed.' };
+    }
+
+    const today = getTodayISO();
+    const targetItem = db.inventory.find((i) => i.id === req.itemId);
+    let updatedItem: InventoryItem | null = null;
+    if (
+      targetItem &&
+      (req.department === 'Bar' ||
+        req.department === 'Kitchen' ||
+        req.department === 'Jebena Buna')
+    ) {
+      updatedItem = {
+        ...targetItem,
+        kitchenQty:
+          req.department === 'Kitchen'
+            ? round2((targetItem.kitchenQty ?? 0) + req.quantity)
+            : targetItem.kitchenQty ?? 0,
+        barQty:
+          req.department === 'Bar'
+            ? round2((targetItem.barQty ?? 0) + req.quantity)
+            : targetItem.barQty ?? 0,
+        jebenaQty:
+          req.department === 'Jebena Buna'
+            ? round2((targetItem.jebenaQty ?? 0) + req.quantity)
+            : targetItem.jebenaQty ?? 0,
+        lastUpdated: today,
+      };
+    }
+
+    const log = createAuditLog(
+      req.department === 'Bar' ? 'Bar' : 'Kitchen',
+      'APPROVE',
+      `${activeUser.name} confirmed receipt of ${req.quantity} ${req.unit} ${req.itemName} in ${req.department}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      inventory: updatedItem
+        ? prev.inventory.map((i) => (i.id === updatedItem!.id ? updatedItem! : i))
+        : prev.inventory,
+      requisitions: prev.requisitions.map((r) =>
+        r.id === reqId ? { ...r, status: 'Received' } : r
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (b) =>
+          b.update(doc(firestoreDb, 'requisitions', sanitizeId(reqId)), {
+            status: 'Received',
+            updatedAt: serverTimestamp(),
+          }),
+        (b) =>
+          b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+      ];
+      if (updatedItem) {
+        ops.push((b) =>
+          b.update(doc(firestoreDb, 'inventory', sanitizeId(updatedItem!.id)), {
+            kitchenQty: updatedItem!.kitchenQty ?? 0,
+            barQty: updatedItem!.barQty ?? 0,
+            jebenaQty: updatedItem!.jebenaQty ?? 0,
+            lastUpdated: updatedItem!.lastUpdated,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      persistFirestore(ops, `requisitions/${reqId}`);
+    }
+
+    return { ok: true };
+  };
+
+  const recordBarSale: HotelContextValue['recordBarSale'] = ({
+    menuItemId,
+    quantity,
+    paymentMethod,
+    date,
+    isCredit,
+    creditParty,
+    bonoNumber,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const saleDate = date || getTodayISO();
+    if (isDateLocked(saleDate)) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ቀኑ (${saleDate}) በፋይናንስ ተቆልፏል። ለመመዝገብ ባለቤት ወይም ኦዲት መክፈት አለበት።`
+            : `Date ${saleDate} is locked after Finance handover. Ask Owner or Audit to unlock.`,
+      };
+    }
+    const menu = db.menuItems.find(
+      (m) => m.id === menuItemId && m.station === 'bar' && m.category !== 'Coffee Only'
+    );
+    if (!menu) return { ok: false, error: 'Bar beverage item not found (Jebena Buna is separate).' };
+    if (quantity <= 0) return { ok: false, error: 'Quantity must be positive.' };
+    if (isCredit && !creditParty?.trim()) {
+      return { ok: false, error: 'Customer or corporate name is required for credit sales.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const totalAmount = round2(menu.price * quantity);
+    const resolvedBono = bonoNumber?.trim() || `BAR-${Date.now().toString().slice(-4)}`;
+
+    // Deduct from Bar Shelf (barQty) first, fallback to Main Store if barQty < needed
+    const needMap = new Map<string, number>();
+    for (const ing of menu.recipe) {
+      needMap.set(
+        ing.inventoryItemId,
+        round2((needMap.get(ing.inventoryItemId) ?? 0) + ing.quantityPerUnit * quantity)
+      );
+    }
+
+    const modifiedInventory: InventoryItem[] = [];
+    const nextInventory = db.inventory.map((inv) => {
+      const needed = needMap.get(inv.id) ?? 0;
+      if (needed <= 0) return inv;
+
+      let nextBar = inv.barQty ?? 0;
+      let nextStore = inv.quantity;
+      if (nextBar >= needed) {
+        nextBar = round2(nextBar - needed);
+      } else {
+        const rem = round2(needed - nextBar);
+        nextBar = 0;
+        nextStore = round2(Math.max(0, nextStore - rem));
+      }
+
+      const updated: InventoryItem = {
+        ...inv,
+        barQty: nextBar,
+        quantity: nextStore,
+        lastUpdated: saleDate,
+      };
+      modifiedInventory.push(updated);
+      return updated;
+    });
+
+    const primaryInvId = menu.recipe[0]?.inventoryItemId;
+    const barSale: BarSale = {
+      id: sanitizeId(`bar-${Date.now()}`),
+      bonoNumber: resolvedBono,
+      date: saleDate,
+      menuItemId: menu.id,
+      itemName: menu.name,
+      inventoryItemId: primaryInvId,
+      quantity: round2(quantity),
+      unitPrice: menu.price,
+      totalAmount,
+      paymentMethod,
+      ...(isCredit ? { isCredit: true, creditParty: creditParty?.trim(), creditSettled: false } : {}),
+      cashierStatus: 'Pending Cashier',
+      recordedBy: activeUser.name,
+      createdAt: nowIso,
+    };
+
+    const log = createAuditLog(
+      'Bar',
+      'CREATE',
+      `Bar Bono ${resolvedBono}: ${barSale.quantity}x ${menu.name} (${totalAmount.toLocaleString()} ETB${
+        isCredit ? ` on Credit to ${creditParty?.trim()}` : ''
+      }) -> Pending Cashier Sync`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      barSales: [barSale, ...prev.barSales],
+      inventory: nextInventory,
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'bar_sales', barSale.id),
+              toBarSalePayload(barSale, workspaceOwnerUid, true)
+            ),
+          ...modifiedInventory.map(
+            (inv) =>
+              (
+                b: Parameters<typeof fsWriteBundle>[0][number] extends (x: infer B) => void
+                  ? B
+                  : never
+              ) =>
+                b.update(doc(firestoreDb, 'inventory', sanitizeId(inv.id)), {
+                  quantity: inv.quantity,
+                  barQty: inv.barQty ?? 0,
+                  lastUpdated: inv.lastUpdated,
+                  updatedAt: serverTimestamp(),
+                })
+          ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bar_sales/${barSale.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const syncBarBonoCashier: HotelContextValue['syncBarBonoCashier'] = ({
+    bonoId,
+    paymentMethod,
+    isCredit,
+    creditParty,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const sale = db.barSales.find((b) => b.id === bonoId);
+    if (!sale || sale.voided || sale.cashierStatus === 'Voided') {
+      return { ok: false, error: 'Bar Bono not found or already voided.' };
+    }
+    if (sale.cashierStatus === 'Synced with Cashier') {
+      return { ok: false, error: 'Bar Bono already reconciled with Cashier.' };
+    }
+    const effectiveCredit = Boolean(isCredit ?? sale.isCredit);
+    const effectiveParty = (creditParty ?? sale.creditParty ?? '').trim();
+    if (effectiveCredit && !effectiveParty) {
+      return { ok: false, error: 'Customer or corporate name is required for credit sales.' };
+    }
+
+    const txDate = sale.date || getTodayISO();
+    if (isDateLocked(txDate)) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ቀኑ (${txDate}) በፋይናንስ ተቆልፏል።`
+            : `Date ${txDate} is locked after Finance handover. Ask Owner or Audit to unlock.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const bonoRef = sale.bonoNumber || sale.id.toUpperCase();
+    const txId = sanitizeId(`tx-bar-${Date.now()}`);
+    const tx: FinancialTransaction = {
+      id: txId,
+      date: txDate,
+      type: 'income',
+      category: 'Bar Sales',
+      description: effectiveCredit
+        ? `Bar Bono ${bonoRef} Credit (${effectiveParty}): ${sale.quantity}x ${sale.itemName}`
+        : `Bar Bono ${bonoRef}: ${sale.quantity}x ${sale.itemName}`,
+      amount: Math.max(0.01, sale.totalAmount),
+      paymentMethod,
+      referenceNo: bonoRef,
+      status: 'Approved',
+      ...(effectiveCredit ? { isCredit: true, creditParty: effectiveParty, creditSettled: false } : {}),
+      recordedBy: activeUser.name,
+      approvedBy: activeUser.name,
+      createdAt: nowIso,
+    };
+
+    const log = createAuditLog(
+      'Cashier',
+      'APPROVE',
+      `Cashier reconciled Bar Bono ${bonoRef} (${sale.totalAmount.toLocaleString()} ETB ${
+        effectiveCredit ? `on Credit to ${effectiveParty}` : `via ${paymentMethod}`
+      })`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      barSales: prev.barSales.map((b) =>
+        b.id === bonoId
+          ? {
+              ...b,
+              cashierStatus: 'Synced with Cashier',
+              paymentMethod,
+              ...(effectiveCredit
+                ? { isCredit: true, creditParty: effectiveParty, creditSettled: false }
+                : { isCredit: false }),
+              syncedBy: activeUser.name,
+              syncedAt: nowIso,
+              transactionId: txId,
+            }
+          : b
+      ),
+      transactions: [tx, ...prev.transactions],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'bar_sales', sanitizeId(bonoId)), {
+              cashierStatus: 'Synced with Cashier',
+              paymentMethod,
+              isCredit: effectiveCredit,
+              ...(effectiveParty ? { creditParty: effectiveParty } : {}),
+              ...(effectiveCredit ? { creditSettled: false } : {}),
+              syncedBy: activeUser.name,
+              syncedAt: nowIso,
+              transactionId: txId,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'transactions', tx.id),
+              toTransactionPayload(tx, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bar_sales/${bonoId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const voidBarSale: HotelContextValue['voidBarSale'] = ({ bonoId, reason }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!reason.trim()) return { ok: false, error: 'Void reason is mandatory.' };
+    const sale = db.barSales.find((b) => b.id === bonoId);
+    if (!sale || sale.voided || sale.cashierStatus === 'Voided') {
+      return { ok: false, error: 'Bar Bono not found or already voided.' };
+    }
+    const txDate = sale.date || getTodayISO();
+    if (isDateLocked(txDate)) {
+      return {
+        ok: false,
+        error: `Date ${txDate} is locked after Finance handover. Unlock day first.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const bonoRef = sale.bonoNumber || sale.id.toUpperCase();
+    const linkedTx = db.transactions.find(
+      (tx) =>
+        tx.status !== 'Rejected' &&
+        (tx.id === sale.transactionId || tx.referenceNo === bonoRef)
+    );
+
+    const log = createAuditLog(
+      'Bar',
+      'VOID',
+      `VOIDED Bar Bono ${bonoRef} (${sale.quantity}x ${sale.itemName}, ${sale.totalAmount.toLocaleString()} ETB) — Reason: "${reason.trim()}"`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      barSales: prev.barSales.map((b) =>
+        b.id === bonoId
+          ? {
+              ...b,
+              cashierStatus: 'Voided',
+              voided: true,
+              voidReason: reason.trim(),
+              voidedBy: activeUser.name,
+              voidedAt: nowIso,
+            }
+          : b
+      ),
+      transactions: linkedTx
+        ? prev.transactions.map((t) =>
+            t.id === linkedTx.id ? { ...t, status: 'Rejected', approvedBy: activeUser.name } : t
+          )
+        : prev.transactions,
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (b) =>
+          b.update(doc(firestoreDb, 'bar_sales', sanitizeId(bonoId)), {
+            cashierStatus: 'Voided',
+            voided: true,
+            voidReason: reason.trim(),
+            voidedBy: activeUser.name,
+            voidedAt: nowIso,
+            updatedAt: serverTimestamp(),
+          }),
+        (b) =>
+          b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+      ];
+      if (linkedTx) {
+        ops.push((b) =>
+          b.update(doc(firestoreDb, 'transactions', sanitizeId(linkedTx.id)), {
+            status: 'Rejected',
+            approvedBy: activeUser.name,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      persistFirestore(ops, `bar_sales/${bonoId}`);
+    }
+
+    return { ok: true };
+  };
+
+  const recordKitchenBono: HotelContextValue['recordKitchenBono'] = ({
+    bonoNumber,
+    menuItemId,
+    quantity,
+    ticketType,
+    date,
+    isCredit,
+    creditParty,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const bonoDate = date || getTodayISO();
+    if (isDateLocked(bonoDate)) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ቀኑ (${bonoDate}) በፋይናንስ ተቆልፏል።`
+            : `Date ${bonoDate} is locked after Finance handover. Ask Owner or Audit to unlock.`,
+      };
+    }
+    const menu = db.menuItems.find(
+      (m) => m.id === menuItemId && (m.station === 'kitchen' || m.station === 'jebena_buna')
+    );
+    if (!menu) return { ok: false, error: 'Kitchen, Butchery, or Jebena Buna item not found.' };
+    if (quantity <= 0) return { ok: false, error: 'Quantity must be positive.' };
+    if (isCredit && !creditParty?.trim()) {
+      return { ok: false, error: 'Customer or corporate name is required for credit sales.' };
+    }
+
+    const resolvedType: BonoTicketType =
+      ticketType ??
+      (menu.station === 'jebena_buna' || menu.category === 'Coffee Only'
+        ? 'jebena_buna'
+        : menu.category === 'Butchery & Meat'
+        ? 'butchery_bono'
+        : 'kitchen_ticket');
+
+    const defaultPrefix =
+      resolvedType === 'jebena_buna'
+        ? 'JB'
+        : resolvedType === 'butchery_bono'
+        ? 'BT'
+        : 'BN';
+
+    const totalAmount = round2(menu.price * quantity);
+    const bono: KitchenBonoOrder = {
+      id: sanitizeId(`bono-${Date.now()}`),
+      bonoNumber: bonoNumber.trim() || `${defaultPrefix}-${Date.now().toString().slice(-4)}`,
+      ticketType: resolvedType,
+      date: bonoDate,
+      menuItemId: menu.id,
+      dishName: menu.name,
+      quantity: round2(quantity),
+      unitPrice: menu.price,
+      totalAmount,
+      ...(isCredit ? { isCredit: true, creditParty: creditParty?.trim(), creditSettled: false } : {}),
+      recordedBy: activeUser.name,
+      cashierStatus: 'Pending Cashier',
+      createdAt: new Date().toISOString(),
+    };
+
+    // Auto-deduct recipe ingredients from jebenaQty (for Jebena Buna) or kitchenQty (for Kitchen/Butchery) with Store fallback
+    const needMap = new Map<string, number>();
+    for (const ing of menu.recipe) {
+      needMap.set(
+        ing.inventoryItemId,
+        round2((needMap.get(ing.inventoryItemId) ?? 0) + ing.quantityPerUnit * quantity)
+      );
+    }
+
+    const isJebena = resolvedType === 'jebena_buna';
+    const modifiedInventory: InventoryItem[] = [];
+    const nextInventory = db.inventory.map((inv) => {
+      const needed = needMap.get(inv.id) ?? 0;
+      if (needed <= 0) return inv;
+
+      let nextK = inv.kitchenQty ?? 0;
+      let nextJ = inv.jebenaQty ?? 0;
+      let nextStore = inv.quantity;
+
+      if (isJebena) {
+        if (nextJ >= needed) {
+          nextJ = round2(nextJ - needed);
+        } else {
+          const rem = round2(needed - nextJ);
+          nextJ = 0;
+          nextStore = round2(Math.max(0, nextStore - rem));
+        }
+      } else {
+        if (nextK >= needed) {
+          nextK = round2(nextK - needed);
+        } else {
+          const rem = round2(needed - nextK);
+          nextK = 0;
+          nextStore = round2(Math.max(0, nextStore - rem));
+        }
+      }
+
+      const updated: InventoryItem = {
+        ...inv,
+        kitchenQty: nextK,
+        jebenaQty: nextJ,
+        quantity: nextStore,
+        lastUpdated: bonoDate,
+      };
+      modifiedInventory.push(updated);
+      return updated;
+    });
+
+    const streamLabel =
+      resolvedType === 'jebena_buna'
+        ? 'Jebena Buna'
+        : resolvedType === 'butchery_bono'
+        ? 'Butchery/Meat'
+        : 'Kitchen';
+
+    const log = createAuditLog(
+      'Kitchen',
+      'CREATE',
+      `${streamLabel} recorded Bono ${bono.bonoNumber}: ${bono.quantity}x ${bono.dishName} (${totalAmount.toLocaleString()} ETB) -> Pending Cashier Sync`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      kitchenBonos: [bono, ...prev.kitchenBonos],
+      inventory: nextInventory,
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'kitchen_bonos', bono.id),
+              toKitchenBonoPayload(bono, workspaceOwnerUid, true)
+            ),
+          ...modifiedInventory.map(
+            (inv) =>
+              (
+                b: Parameters<typeof fsWriteBundle>[0][number] extends (x: infer B) => void
+                  ? B
+                  : never
+              ) =>
+                b.update(doc(firestoreDb, 'inventory', sanitizeId(inv.id)), {
+                  quantity: inv.quantity,
+                  kitchenQty: inv.kitchenQty ?? 0,
+                  jebenaQty: inv.jebenaQty ?? 0,
+                  lastUpdated: inv.lastUpdated,
+                  updatedAt: serverTimestamp(),
+                })
+          ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `kitchen_bonos/${bono.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const syncKitchenBonoCashier: HotelContextValue['syncKitchenBonoCashier'] = ({
+    bonoId,
+    paymentMethod,
+    isCredit,
+    creditParty,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const bono = db.kitchenBonos.find((k) => k.id === bonoId);
+    if (!bono || bono.voided || bono.cashierStatus === 'Voided') {
+      return { ok: false, error: 'Ticket/Bono not found or voided.' };
+    }
+    if (bono.cashierStatus === 'Synced with Cashier') {
+      return { ok: false, error: 'Bono order already synced with Cashier.' };
+    }
+    const effectiveCredit = Boolean(isCredit ?? bono.isCredit);
+    const effectiveParty = (creditParty ?? bono.creditParty ?? '').trim();
+    if (effectiveCredit && !effectiveParty) {
+      return { ok: false, error: 'Customer or corporate name is required for credit sales.' };
+    }
+
+    const today = getTodayISO();
+    const txDate = bono.date || today;
+    if (isDateLocked(txDate)) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ቀኑ (${txDate}) በፋይናንስ ተቆልፏል።`
+            : `Date ${txDate} is locked after Finance handover. Ask Owner or Audit to unlock.`,
+      };
+    }
+
+    const streamTitle =
+      bono.ticketType === 'jebena_buna'
+        ? 'Jebena Buna Bono'
+        : bono.ticketType === 'butchery_bono'
+        ? 'Butchery/Meat Bono'
+        : 'Kitchen Ticket';
+
+    const nowIso = new Date().toISOString();
+    const tx: FinancialTransaction = {
+      id: sanitizeId(`tx-bono-${Date.now()}`),
+      date: txDate,
+      type: 'income',
+      category: 'Food Sales',
+      description: effectiveCredit
+        ? `${streamTitle} ${bono.bonoNumber} Credit (${effectiveParty}): ${bono.quantity}x ${bono.dishName}`
+        : `${streamTitle} ${bono.bonoNumber}: ${bono.quantity}x ${bono.dishName}`,
+      amount: Math.max(0.01, bono.totalAmount),
+      paymentMethod,
+      referenceNo: bono.bonoNumber,
+      status: 'Approved',
+      ...(effectiveCredit ? { isCredit: true, creditParty: effectiveParty, creditSettled: false } : {}),
+      recordedBy: activeUser.name,
+      approvedBy: activeUser.name,
+      createdAt: nowIso,
+    };
+
+    const log = createAuditLog(
+      'Cashier',
+      'APPROVE',
+      `Cashier synced ${streamTitle} ${bono.bonoNumber} (${bono.totalAmount.toLocaleString()} ETB ${
+        effectiveCredit ? `on Credit to ${effectiveParty}` : `via ${paymentMethod}`
+      })`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      kitchenBonos: prev.kitchenBonos.map((k) =>
+        k.id === bonoId
+          ? {
+              ...k,
+              cashierStatus: 'Synced with Cashier',
+              paymentMethod,
+              ...(effectiveCredit
+                ? { isCredit: true, creditParty: effectiveParty, creditSettled: false }
+                : { isCredit: false }),
+              syncedBy: activeUser.name,
+              syncedAt: nowIso,
+            }
+          : k
+      ),
+      transactions: [tx, ...prev.transactions],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'kitchen_bonos', sanitizeId(bonoId)), {
+              cashierStatus: 'Synced with Cashier',
+              paymentMethod,
+              isCredit: effectiveCredit,
+              ...(effectiveParty ? { creditParty: effectiveParty } : {}),
+              ...(effectiveCredit ? { creditSettled: false } : {}),
+              syncedBy: activeUser.name,
+              syncedAt: nowIso,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'transactions', tx.id),
+              toTransactionPayload(tx, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `kitchen_bonos/${bonoId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const voidKitchenBono: HotelContextValue['voidKitchenBono'] = ({ bonoId, reason }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!reason.trim()) return { ok: false, error: 'Void reason is mandatory.' };
+    const bono = db.kitchenBonos.find((k) => k.id === bonoId);
+    if (!bono || bono.voided || bono.cashierStatus === 'Voided') {
+      return { ok: false, error: 'Ticket/Bono not found or already voided.' };
+    }
+    const txDate = bono.date || getTodayISO();
+    if (isDateLocked(txDate)) {
+      return {
+        ok: false,
+        error: `Date ${txDate} is locked after Finance handover. Unlock day first.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const linkedTx = db.transactions.find(
+      (tx) => tx.status !== 'Rejected' && tx.referenceNo === bono.bonoNumber
+    );
+
+    const log = createAuditLog(
+      'Kitchen',
+      'VOID',
+      `VOIDED Ticket/Bono ${bono.bonoNumber} (${bono.quantity}x ${bono.dishName}, ${bono.totalAmount.toLocaleString()} ETB) — Reason: "${reason.trim()}"`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      kitchenBonos: prev.kitchenBonos.map((k) =>
+        k.id === bonoId
+          ? {
+              ...k,
+              cashierStatus: 'Voided',
+              voided: true,
+              voidReason: reason.trim(),
+              voidedBy: activeUser.name,
+              voidedAt: nowIso,
+            }
+          : k
+      ),
+      transactions: linkedTx
+        ? prev.transactions.map((t) =>
+            t.id === linkedTx.id ? { ...t, status: 'Rejected', approvedBy: activeUser.name } : t
+          )
+        : prev.transactions,
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (b) =>
+          b.update(doc(firestoreDb, 'kitchen_bonos', sanitizeId(bonoId)), {
+            cashierStatus: 'Voided',
+            voided: true,
+            voidReason: reason.trim(),
+            voidedBy: activeUser.name,
+            voidedAt: nowIso,
+            updatedAt: serverTimestamp(),
+          }),
+        (b) =>
+          b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+      ];
+      if (linkedTx) {
+        ops.push((b) =>
+          b.update(doc(firestoreDb, 'transactions', sanitizeId(linkedTx.id)), {
+            status: 'Rejected',
+            approvedBy: activeUser.name,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      persistFirestore(ops, `kitchen_bonos/${bonoId}`);
+    }
+
+    return { ok: true };
+  };
+
+  const submitCashierHandover: HotelContextValue['submitCashierHandover'] = ({ date, notes }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (isDateLocked(date)) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ቀኑ (${date}) ተቆልፏል።`
+            : `Date ${date} is already locked after Finance handover acceptance.`,
+      };
+    }
+    const dayTx = db.transactions.filter((tx) => tx.date === date && tx.status !== 'Rejected');
+    const totalIncome = round2(
+      dayTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0)
+    );
+    const totalExpense = round2(
+      dayTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0)
+    );
+    const netHandoverAmount = round2(totalIncome - totalExpense);
+    const creditTotal = round2(
+      dayTx
+        .filter((t) => t.type === 'income' && t.isCredit && !t.creditSettled)
+        .reduce((s, t) => s + t.amount, 0)
+    );
+    const cashDigitalTotal = round2(netHandoverAmount - creditTotal);
+
+    const handover: CashierHandover = {
+      id: sanitizeId(`ch-${Date.now()}`),
+      date,
+      totalIncome,
+      totalExpense,
+      netHandoverAmount,
+      creditTotal,
+      cashDigitalTotal,
+      cashierName: activeUser.name,
+      notes: notes?.trim() || undefined,
+      status: 'Submitted to Finance',
+      createdAt: new Date().toISOString(),
+    };
+
+    const log = createAuditLog(
+      'Cashier',
+      'CREATE',
+      `Cashier (${activeUser.name}) submitted daily balance (${netHandoverAmount.toLocaleString()} ETB · Cash/Digital: ${cashDigitalTotal.toLocaleString()} ETB, Credit: ${creditTotal.toLocaleString()} ETB) to Finance`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      cashierHandovers: [handover, ...prev.cashierHandovers],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'cashier_handovers', handover.id),
+              toCashierHandoverPayload(handover, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `cashier_handovers/${handover.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const receiveCashierHandover: HotelContextValue['receiveCashierHandover'] = (handoverId) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const handover = db.cashierHandovers.find((h) => h.id === handoverId);
+    if (!handover || handover.status === 'Received by Finance') {
+      return { ok: false, error: 'Handover not found or already received.' };
+    }
+    const today = getTodayISO();
+    const nowIso = new Date().toISOString();
+    const lockId = sanitizeId(`lock-${handover.date}`);
+    const existingLock = db.dayLocks.some((d) => d.id === lockId);
+    const nextDayLock: DayLock = {
+      id: lockId,
+      date: handover.date,
+      locked: true,
+      lockedBy: activeUser.name,
+      lockedAt: nowIso,
+      handoverId: handover.id,
+    };
+
+    const log = createAuditLog(
+      'Finance',
+      'APPROVE',
+      `Finance (${activeUser.name}) received ${handover.netHandoverAmount.toLocaleString()} ETB handover from ${handover.cashierName} and LOCKED date ${handover.date}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      cashierHandovers: prev.cashierHandovers.map((h) =>
+        h.id === handoverId
+          ? {
+              ...h,
+              status: 'Received by Finance',
+              receivedBy: activeUser.name,
+              receivedDate: today,
+            }
+          : h
+      ),
+      dayLocks: existingLock
+        ? prev.dayLocks.map((dl) => (dl.id === lockId ? nextDayLock : dl))
+        : [nextDayLock, ...prev.dayLocks],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'cashier_handovers', sanitizeId(handoverId)), {
+              status: 'Received by Finance',
+              receivedBy: activeUser.name,
+              receivedDate: today,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            existingLock
+              ? b.update(doc(firestoreDb, 'day_locks', lockId), {
+                  locked: true,
+                  lockedBy: activeUser.name,
+                  lockedAt: nowIso,
+                  handoverId: handover.id,
+                  updatedAt: serverTimestamp(),
+                })
+              : b.set(
+                  doc(firestoreDb, 'day_locks', lockId),
+                  toDayLockPayload(nextDayLock, workspaceOwnerUid, true)
+                ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `cashier_handovers/${handoverId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const submitFinanceToOwner: HotelContextValue['submitFinanceToOwner'] = ({
+    periodLabel,
+    totalIncome,
+    totalExpense,
+    notes,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const today = getTodayISO();
+    const netBalance = round2(totalIncome - totalExpense);
+    const sub: FinanceOwnerSubmission = {
+      id: sanitizeId(`fsub-${Date.now()}`),
+      date: today,
+      periodLabel: periodLabel.trim() || `Daily Finance Summary (${today})`,
+      totalIncome: round2(totalIncome),
+      totalExpense: round2(totalExpense),
+      netBalance,
+      submittedBy: activeUser.name,
+      notes: notes?.trim() || undefined,
+      status: 'Submitted to Owner',
+      createdAt: new Date().toISOString(),
+    };
+
+    const log = createAuditLog(
+      'Finance',
+      'CREATE',
+      `Finance (${activeUser.name}) submitted summary "${sub.periodLabel}" (Net: ${netBalance.toLocaleString()} ETB) to Owner`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      financeSubmissions: [sub, ...prev.financeSubmissions],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'finance_submissions', sub.id),
+              toFinanceSubmissionPayload(sub, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `finance_submissions/${sub.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const acknowledgeFinanceSubmission: HotelContextValue['acknowledgeFinanceSubmission'] = (
+    submissionId
+  ) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const sub = db.financeSubmissions.find((f) => f.id === submissionId);
+    if (!sub || sub.status === 'Acknowledged by Owner') {
+      return { ok: false, error: 'Submission not found or already acknowledged.' };
+    }
+    const today = getTodayISO();
+    const log = createAuditLog(
+      'Owner/Manager',
+      'APPROVE',
+      `Owner (${activeUser.name}) acknowledged Finance handover "${sub.periodLabel}" (${sub.netBalance.toLocaleString()} ETB)`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      financeSubmissions: prev.financeSubmissions.map((f) =>
+        f.id === submissionId
+          ? {
+              ...f,
+              status: 'Acknowledged by Owner',
+              acknowledgedBy: activeUser.name,
+              acknowledgedDate: today,
+            }
+          : f
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'finance_submissions', sanitizeId(submissionId)), {
+              status: 'Acknowledged by Owner',
+              acknowledgedBy: activeUser.name,
+              acknowledgedDate: today,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `finance_submissions/${submissionId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const approvePayrollRun: HotelContextValue['approvePayrollRun'] = (runId) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!permissions.canApproveOwnerRequests) {
+      return { ok: false, error: 'Only Owner or Manager can approve staff salaries.' };
+    }
+    const run = db.payrollRuns.find((r) => r.id === runId);
+    if (!run || run.approvalStatus === 'Approved') {
+      return { ok: false, error: 'Payroll run not found or already approved.' };
+    }
+    const today = getTodayISO();
+    const linkedTx = db.transactions.find(
+      (tx) =>
+        tx.category === 'Payroll & Benefits' &&
+        tx.referenceNo === `PAY-${run.monthKey}` &&
+        tx.status === 'Pending'
+    );
+
+    const log = createAuditLog(
+      'Owner/Manager',
+      'APPROVE',
+      `${activeUser.name} approved ${run.monthLabel} payroll (${run.totalNetPay.toLocaleString()} ETB net pay)`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      payrollRuns: prev.payrollRuns.map((r) =>
+        r.id === runId
+          ? { ...r, approvalStatus: 'Approved', approvedBy: activeUser.name, approvedDate: today }
+          : r
+      ),
+      transactions: linkedTx
+        ? prev.transactions.map((t) =>
+            t.id === linkedTx.id ? { ...t, status: 'Approved', approvedBy: activeUser.name } : t
+          )
+        : prev.transactions,
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (b) =>
+          b.update(doc(firestoreDb, 'payroll_runs', sanitizeId(runId)), {
+            approvalStatus: 'Approved',
+            approvedBy: activeUser.name,
+            approvedDate: today,
+            updatedAt: serverTimestamp(),
+          }),
+        (b) =>
+          b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+      ];
+      if (linkedTx) {
+        ops.push((b) =>
+          b.update(doc(firestoreDb, 'transactions', sanitizeId(linkedTx.id)), {
+            status: 'Approved',
+            approvedBy: activeUser.name,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      persistFirestore(ops, `payroll_runs/${runId}`);
+    }
+
+    return { ok: true };
+  };
+
+  const recordBottleReturn: HotelContextValue['recordBottleReturn'] = ({
+    date,
+    itemId,
+    partyType,
+    partyName,
+    direction,
+    quantity,
+    unit,
+    notes,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const item = db.inventory.find((i) => i.id === itemId);
+    if (!item) return { ok: false, error: 'Beverage item not found.' };
+    if (quantity <= 0) return { ok: false, error: 'Quantity must be positive.' };
+    if (!partyName.trim()) return { ok: false, error: 'Party / Counter name is required.' };
+
+    const today = getTodayISO();
+    const entryDate = date || today;
+    const isBarSelfReturn =
+      activeUser.role === 'barman' && direction === 'Returned' && partyType === 'Bar';
+
+    const entry: BottleReturnEntry = {
+      id: sanitizeId(`br-${Date.now()}`),
+      date: entryDate,
+      itemId: item.id,
+      itemName: item.name,
+      partyType,
+      partyName: partyName.trim(),
+      direction,
+      quantity: Math.round(quantity),
+      returnedQty: direction === 'Returned' ? Math.round(quantity) : 0,
+      returnStatus: direction === 'Returned' ? 'Full Return' : 'Pending',
+      unit,
+      notes: notes?.trim() || undefined,
+      recordedBy: activeUser.name,
+      status: isBarSelfReturn ? 'Pending Store Confirmation' : 'Confirmed',
+      ...(isBarSelfReturn ? {} : { confirmedBy: activeUser.name, confirmedDate: today }),
+      lastUpdated: today,
+      updatedBy: activeUser.name,
+      createdAt: new Date().toISOString(),
+    };
+
+    const log = createAuditLog(
+      isBarSelfReturn || partyType === 'Customer' ? 'Bar' : 'Store',
+      'CREATE',
+      `Bottle Ledger (${entry.partyType}): ${entry.quantity} ${entry.unit} of ${entry.itemName} (${entry.partyName}) [${entry.returnStatus}]`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bottleReturns: [entry, ...prev.bottleReturns],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'bottle_returns', entry.id),
+              toBottleReturnPayload(entry, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bottle_returns/${entry.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const confirmBottleReturn: HotelContextValue['confirmBottleReturn'] = (entryId) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!permissions.canManageInventory) {
+      return { ok: false, error: 'Only Storekeeper or Management can confirm bottle returns.' };
+    }
+    const entry = db.bottleReturns.find((e) => e.id === entryId);
+    if (!entry || entry.status !== 'Pending Store Confirmation') {
+      return { ok: false, error: 'Bottle return entry not found or already confirmed.' };
+    }
+    const today = getTodayISO();
+    const log = createAuditLog(
+      'Store',
+      'APPROVE',
+      `Storekeeper (${activeUser.name}) confirmed return of ${entry.quantity} ${entry.unit} (${entry.itemName}) from ${entry.partyName}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bottleReturns: prev.bottleReturns.map((e) =>
+        e.id === entryId
+          ? {
+              ...e,
+              status: 'Confirmed',
+              returnedQty: e.quantity,
+              returnStatus: 'Full Return',
+              confirmedBy: activeUser.name,
+              confirmedDate: today,
+              lastUpdated: today,
+              updatedBy: activeUser.name,
+            }
+          : e
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'bottle_returns', sanitizeId(entryId)), {
+              status: 'Confirmed',
+              returnedQty: entry.quantity,
+              returnStatus: 'Full Return',
+              confirmedBy: activeUser.name,
+              confirmedDate: today,
+              lastUpdated: today,
+              updatedBy: activeUser.name,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bottle_returns/${entryId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const updateBottleReturnProgress: HotelContextValue['updateBottleReturnProgress'] = ({
+    entryId,
+    action,
+    returnedIncrement,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const entry = db.bottleReturns.find((e) => e.id === entryId);
+    if (!entry) return { ok: false, error: 'Bottle ledger entry not found.' };
+
+    const total = Math.max(1, entry.quantity);
+    const currentReturned = entry.returnedQty ?? 0;
+    const remaining = Math.max(0, total - currentReturned);
+    if (remaining <= 0 && entry.returnStatus === 'Full Return') {
+      return { ok: false, error: 'All bottles/crates on this row are already returned.' };
+    }
+
+    let nextReturned = total;
+    if (action === 'partial') {
+      const inc =
+        typeof returnedIncrement === 'number' && returnedIncrement > 0
+          ? Math.round(returnedIncrement)
+          : Math.max(1, Math.floor(remaining / 2));
+      nextReturned = Math.min(total, currentReturned + inc);
+    }
+    const nextProgress: BottleReturnProgress =
+      nextReturned >= total ? 'Full Return' : nextReturned > 0 ? 'Partial Return' : 'Pending';
+    const today = getTodayISO();
+
+    const log = createAuditLog(
+      entry.partyType === 'Customer' ? 'Bar' : 'Store',
+      'UPDATE',
+      `Bottle Return [${nextProgress}]: ${nextReturned}/${total} ${entry.unit} of ${entry.itemName} (${entry.partyType}: ${entry.partyName})`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bottleReturns: prev.bottleReturns.map((e) =>
+        e.id === entryId
+          ? {
+              ...e,
+              returnedQty: nextReturned,
+              returnStatus: nextProgress,
+              status: 'Confirmed',
+              confirmedBy: e.confirmedBy ?? activeUser.name,
+              confirmedDate: e.confirmedDate ?? today,
+              lastUpdated: today,
+              updatedBy: activeUser.name,
+            }
+          : e
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'bottle_returns', sanitizeId(entryId)), {
+              returnedQty: nextReturned,
+              returnStatus: nextProgress,
+              status: 'Confirmed',
+              confirmedBy: entry.confirmedBy ?? activeUser.name,
+              confirmedDate: entry.confirmedDate ?? today,
+              lastUpdated: today,
+              updatedBy: activeUser.name,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bottle_returns/${entryId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const settleCreditTransaction: HotelContextValue['settleCreditTransaction'] = (
+    txId,
+    paymentMethod
+  ) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const tx = db.transactions.find((t) => t.id === txId);
+    if (!tx || !tx.isCredit || tx.creditSettled) {
+      return { ok: false, error: 'Credit transaction not found or already settled.' };
+    }
+    const today = getTodayISO();
+    const log = createAuditLog(
+      'Cashier',
+      'APPROVE',
+      `Settled credit sale (${tx.creditParty || tx.referenceNo}): ${tx.amount.toLocaleString()} ETB collected via ${paymentMethod}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) =>
+        t.id === txId
+          ? { ...t, creditSettled: true, settledDate: today, paymentMethod }
+          : t
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'transactions', sanitizeId(txId)), {
+              creditSettled: true,
+              settledDate: today,
+              paymentMethod,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `transactions/${txId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const unlockDay: HotelContextValue['unlockDay'] = (date, reason) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (
+      activeUser.role !== 'owner' &&
+      activeUser.role !== 'itadmin' &&
+      activeUser.role !== 'manager' &&
+      activeUser.role !== 'finance'
+    ) {
+      return { ok: false, error: 'Only Owner, Manager, IT Admin, or Audit can unlock a closed day.' };
+    }
+    if (!reason.trim()) {
+      return { ok: false, error: 'Unlock reason is required for audit trail.' };
+    }
+    const lock = db.dayLocks.find((d) => d.date === date && d.locked);
+    if (!lock) {
+      return { ok: false, error: `Date ${date} is not currently locked.` };
+    }
+
+    const nowIso = new Date().toISOString();
+    const log = createAuditLog(
+      'Audit',
+      'UPDATE',
+      `${activeUser.name} UNLOCKED date ${date} — Reason: "${reason.trim()}"`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      dayLocks: prev.dayLocks.map((dl) =>
+        dl.id === lock.id
+          ? {
+              ...dl,
+              locked: false,
+              unlockedBy: activeUser.name,
+              unlockedAt: nowIso,
+              unlockReason: reason.trim(),
+            }
+          : dl
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'day_locks', sanitizeId(lock.id)), {
+              locked: false,
+              unlockedBy: activeUser.name,
+              unlockedAt: nowIso,
+              unlockReason: reason.trim(),
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `day_locks/${lock.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  // =========================================================================
+  // HR & Payroll
+  // =========================================================================
+
   const addEmployee: HotelContextValue['addEmployee'] = (emp) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return;
     const created: Employee = {
       ...emp,
       id: sanitizeId(`emp-${Date.now()}`),
@@ -1391,27 +5499,27 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.set(
               doc(firestoreDb, 'employees', created.id),
-              toEmployeePayload(created, firebaseUser.uid, true)
+              toEmployeePayload(created, workspaceOwnerUid, true)
             ),
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `employees/${created.id}`
-      )
-    );
+      );
+    }
   };
 
   const updateEmployeeStatus: HotelContextValue['updateEmployeeStatus'] = (id, status) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return;
     const emp = db.employees.find((e) => e.id === id);
     if (!emp) return;
     const log = createAuditLog('Payroll', 'UPDATE', `Updated ${emp.name} status to ${status}`);
@@ -1422,8 +5530,8 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.update(doc(firestoreDb, 'employees', sanitizeId(id)), {
@@ -1433,16 +5541,16 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `employees/${id}`
-      )
-    );
+      );
+    }
   };
 
   const addStaffLoan: HotelContextValue['addStaffLoan'] = (payload) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return;
     const emp = db.employees.find((e) => e.id === payload.employeeId);
     if (!emp) return;
 
@@ -1476,27 +5584,27 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.set(
               doc(firestoreDb, 'loans', newLoan.id),
-              toLoanPayload(newLoan, firebaseUser.uid, true)
+              toLoanPayload(newLoan, workspaceOwnerUid, true)
             ),
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `loans/${newLoan.id}`
-      )
-    );
+      );
+    }
   };
 
   const recordLoanRepayment: HotelContextValue['recordLoanRepayment'] = (loanId, amount) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return;
     const loan = db.loans.find((l) => l.id === loanId);
     if (!loan || loan.status === 'Paid Off') return;
     const applied = round2(Math.min(amount, loan.remainingBalance));
@@ -1519,8 +5627,8 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.update(doc(firestoreDb, 'loans', sanitizeId(loanId)), {
@@ -1532,12 +5640,12 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `loans/${loanId}`
-      )
-    );
+      );
+    }
   };
 
   const finalizePayrollRun: HotelContextValue['finalizePayrollRun'] = ({
@@ -1562,6 +5670,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       totalEmployerPension: round2(lines.reduce((s, l) => s + l.employerPension, 0)),
       totalLoanDeductions: round2(lines.reduce((s, l) => s + l.loanDeduction, 0)),
       totalNetPay: round2(lines.reduce((s, l) => s + l.netPay, 0)),
+      approvalStatus: 'Pending Owner Approval',
       lines: lines.slice(0, LIMITS.PAYROLL_LINES),
     };
 
@@ -1592,16 +5701,15 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       amount: Math.max(0.01, totalPayrollExpense),
       paymentMethod: 'Bank Transfer',
       referenceNo: `PAY-${monthKey}`,
-      status: 'Approved',
+      status: 'Pending',
       recordedBy: activeUser.name,
-      approvedBy: activeUser.name,
       createdAt: new Date().toISOString(),
     };
 
     const log = createAuditLog(
       'Payroll',
       'PAYROLL_RUN',
-      `Finalized ${monthKey} payroll for ${lines.length} employees: Net Pay ${run.totalNetPay.toLocaleString()} ETB, Loan Deductions ${run.totalLoanDeductions.toLocaleString()} ETB`
+      `Submitted ${monthKey} payroll for Owner Approval (${lines.length} employees, Net Pay ${run.totalNetPay.toLocaleString()} ETB)`
     );
 
     setDb((prev) => ({
@@ -1612,20 +5720,20 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    if (firebaseUser) {
+    if (workspaceOwnerUid) {
       const ops: Parameters<typeof fsWriteBundle>[0] = [
         (b) =>
           b.set(
             doc(firestoreDb, 'payroll_runs', run.id),
-            toPayrollRunPayload(run, firebaseUser.uid)
+            toPayrollRunPayload(run, workspaceOwnerUid, true)
           ),
         (b) =>
           b.set(
             doc(firestoreDb, 'transactions', payrollExpenseTx.id),
-            toTransactionPayload(payrollExpenseTx, firebaseUser.uid, true)
+            toTransactionPayload(payrollExpenseTx, workspaceOwnerUid, true)
           ),
         (b) =>
-          b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, firebaseUser.uid)),
+          b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
       ];
 
       loanUpdates.forEach((lu) => {
@@ -1639,14 +5747,27 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       });
 
-      runAsyncFirestore(fsWriteBundle(ops, `payroll_runs/${run.id}`));
+      persistFirestore(ops, `payroll_runs/${run.id}`);
     }
 
     return run;
   };
 
+  // =========================================================================
+  // Finance
+  // =========================================================================
+
   const addTransaction: HotelContextValue['addTransaction'] = (payload) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (isDateLocked(payload.date)) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ቀኑ (${payload.date}) በፋይናንስ ተቆልፏል።`
+            : `Date ${payload.date} is locked after Finance handover. Ask Owner or Audit to unlock.`,
+      };
+    }
     const isAutoApproved =
       payload.type === 'income' ||
       permissions.canApproveExpenses ||
@@ -1656,6 +5777,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ...payload,
       id: sanitizeId(`tx-${Date.now()}`),
       status: isAutoApproved ? 'Approved' : 'Pending',
+      ...(payload.isCredit ? { creditSettled: payload.creditSettled ?? false } : {}),
       recordedBy: activeUser.name,
       approvedBy: isAutoApproved ? activeUser.name : undefined,
       createdAt: new Date().toISOString(),
@@ -1664,7 +5786,9 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const log = createAuditLog(
       'Finance',
       'CREATE',
-      `Recorded ${payload.type.toUpperCase()} (${payload.category}): ${payload.amount.toLocaleString()} ETB via ${payload.paymentMethod} [${newTx.status}]`
+      `Recorded ${payload.type.toUpperCase()} (${payload.category}): ${payload.amount.toLocaleString()} ETB ${
+        payload.isCredit ? `on Credit (${payload.creditParty || 'Customer'})` : `via ${payload.paymentMethod}`
+      } [${newTx.status}]`
     );
 
     setDb((prev) => ({
@@ -1673,29 +5797,37 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.set(
               doc(firestoreDb, 'transactions', newTx.id),
-              toTransactionPayload(newTx, firebaseUser.uid, true)
+              toTransactionPayload(newTx, workspaceOwnerUid, true)
             ),
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `transactions/${newTx.id}`
-      )
-    );
+      );
+    }
+
+    return { ok: true };
   };
 
   const updateTransactionStatus: HotelContextValue['updateTransactionStatus'] = (id, status) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
     const tx = db.transactions.find((t) => t.id === id);
-    if (!tx) return;
+    if (!tx) return { ok: false, error: 'Transaction not found.' };
+    if (isDateLocked(tx.date)) {
+      return {
+        ok: false,
+        error: `Date ${tx.date} is locked after Finance handover. Unlock day first.`,
+      };
+    }
     const log = createAuditLog(
       'Finance',
       status === 'Approved' ? 'APPROVE' : 'REJECT',
@@ -1710,8 +5842,8 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) =>
             b.update(doc(firestoreDb, 'transactions', sanitizeId(id)), {
@@ -1722,18 +5854,25 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `transactions/${id}`
-      )
-    );
+      );
+    }
+    return { ok: true };
   };
 
   const deleteTransaction: HotelContextValue['deleteTransaction'] = (id) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
     const tx = db.transactions.find((t) => t.id === id);
-    if (!tx) return;
+    if (!tx) return { ok: false, error: 'Transaction not found.' };
+    if (isDateLocked(tx.date)) {
+      return {
+        ok: false,
+        error: `Date ${tx.date} is locked after Finance handover. Unlock day first.`,
+      };
+    }
     const log = createAuditLog(
       'Finance',
       'DELETE',
@@ -1746,31 +5885,79 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
+    if (workspaceOwnerUid) {
+      persistFirestore(
         [
           (b) => b.delete(doc(firestoreDb, 'transactions', sanitizeId(id))),
           (b) =>
             b.set(
               doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
+              toAuditPayload(log, workspaceOwnerUid)
             ),
         ],
         `transactions/${id}`
-      )
-    );
+      );
+    }
+    return { ok: true };
   };
 
-  const addSystemUser: HotelContextValue['addSystemUser'] = (user) => {
-    if (!firebaseUser) return;
+  // =========================================================================
+  // Users & Admin
+  // =========================================================================
+
+  const addSystemUser: HotelContextValue['addSystemUser'] = async (user) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not authenticated.' };
+    const newId = sanitizeId(`usr-${Date.now()}`);
+    const cleanUsername = (user.username || user.name.toLowerCase().replace(/[^a-z0-9]/g, ''))
+      .trim()
+      .toLowerCase()
+      .slice(0, 60);
+
+    if (authToken) {
+      try {
+        const res = await fetch('/api/auth/users', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            id: newId,
+            username: cleanUsername,
+            password: user.password || user.pinCode || '1234',
+            name: user.name,
+            amharicName: user.amharicName,
+            email: user.email,
+            phone: user.phone,
+            role: user.role,
+            active: user.active,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          return { ok: false, error: data.error || 'Failed to create login credentials.' };
+        }
+      } catch {
+        return { ok: false, error: 'Server error while creating user.' };
+      }
+    }
+
     const newUser: SystemUser = {
-      ...user,
-      id: sanitizeId(`usr-${Date.now()}`),
+      id: newId,
+      username: cleanUsername,
+      name: user.name,
+      amharicName: user.amharicName,
+      email: normalizeEmail(user.email),
+      role: user.role,
+      phone: user.phone,
+      pinCode: user.pinCode,
+      active: user.active,
     };
+
     const log = createAuditLog(
       'System',
       'CREATE',
-      `Added system user ${newUser.name} with role ${newUser.role}`
+      `Added system user ${newUser.name} (${cleanUsername || newUser.email}) with role ${newUser.role}`
     );
 
     setDb((prev) => ({
@@ -1779,62 +5966,125 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
-        [
-          (b) =>
-            b.set(
-              doc(firestoreDb, 'system_users', newUser.id),
-              toSystemUserPayload(newUser, firebaseUser.uid, true)
-            ),
-          (b) =>
-            b.set(
-              doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
-            ),
-        ],
-        `system_users/${newUser.id}`
-      )
-    );
+    if (firebaseUser && workspaceOwnerUid) {
+      runAsyncFirestore(
+        fsWriteBundle(
+          [
+            (b) =>
+              b.set(
+                doc(firestoreDb, 'system_users', newUser.id),
+                toSystemUserPayload(newUser, workspaceOwnerUid, true)
+              ),
+            (b) =>
+              b.set(
+                doc(firestoreDb, 'audit_logs', log.id),
+                toAuditPayload(log, workspaceOwnerUid)
+              ),
+          ],
+          `system_users/${newUser.id}`
+        ).then(() => syncUserGrantToFirestore(newUser, workspaceOwnerUid, firebaseUser.uid))
+      );
+    }
+
+    return { ok: true };
   };
 
-  const updateUserRole: HotelContextValue['updateUserRole'] = (id, role) => {
-    if (!firebaseUser) return;
+  const updateSystemUser: HotelContextValue['updateSystemUser'] = async (id, updates) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not authenticated.' };
     const target = db.users.find((u) => u.id === id);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'User not found.' };
+
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/auth/users/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            username: updates.username ?? target.username,
+            name: updates.name,
+            amharicName: updates.amharicName,
+            email: updates.email,
+            phone: updates.phone,
+            role: updates.role,
+            active: updates.active,
+            ...(updates.password ? { password: updates.password } : {}),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          return { ok: false, error: data.error || 'Failed to update user.' };
+        }
+      } catch {
+        return { ok: false, error: 'Server error while updating user.' };
+      }
+    }
+
+    const updatedUser: SystemUser = {
+      ...target,
+      username: updates.username !== undefined ? updates.username : target.username,
+      name: updates.name !== undefined ? updates.name : target.name,
+      amharicName: updates.amharicName !== undefined ? updates.amharicName : target.amharicName,
+      email: updates.email !== undefined ? normalizeEmail(updates.email) : target.email,
+      phone: updates.phone !== undefined ? updates.phone : target.phone,
+      role: updates.role !== undefined ? updates.role : target.role,
+      pinCode: updates.pinCode !== undefined ? updates.pinCode : target.pinCode,
+      active: updates.active !== undefined ? updates.active : target.active,
+    };
+
     const log = createAuditLog(
       'System',
       'UPDATE',
-      `Changed role for ${target.name} from ${target.role} to ${role}`
+      `Updated user ${updatedUser.name} (${updatedUser.username || updatedUser.email}) -> Role: ${updatedUser.role}, Active: ${updatedUser.active}`
     );
 
     setDb((prev) => ({
       ...prev,
-      users: prev.users.map((u) => (u.id === id ? { ...u, role } : u)),
+      users: prev.users.map((u) => (u.id === id ? updatedUser : u)),
       auditLogs: [log, ...prev.auditLogs],
     }));
 
-    runAsyncFirestore(
-      fsWriteBundle(
-        [
-          (b) =>
-            b.update(doc(firestoreDb, 'system_users', sanitizeId(id)), {
-              role,
-              updatedAt: serverTimestamp(),
-            }),
-          (b) =>
-            b.set(
-              doc(firestoreDb, 'audit_logs', log.id),
-              toAuditPayload(log, firebaseUser.uid)
-            ),
-        ],
-        `system_users/${id}`
-      )
-    );
+    if (firebaseUser && workspaceOwnerUid) {
+      const firestoreUpdates: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (updates.username !== undefined) firestoreUpdates.username = updatedUser.username;
+      if (updates.name !== undefined) firestoreUpdates.name = updatedUser.name;
+      if (updates.amharicName !== undefined) firestoreUpdates.amharicName = updatedUser.amharicName;
+      if (updates.email !== undefined) firestoreUpdates.email = updatedUser.email;
+      if (updates.phone !== undefined) firestoreUpdates.phone = updatedUser.phone;
+      if (updates.role !== undefined) firestoreUpdates.role = updatedUser.role;
+      if (updates.pinCode !== undefined) firestoreUpdates.pinCode = updatedUser.pinCode;
+      if (updates.active !== undefined) firestoreUpdates.active = updatedUser.active;
+
+      runAsyncFirestore(
+        fsWriteBundle(
+          [
+            (b) => b.update(doc(firestoreDb, 'system_users', sanitizeId(id)), firestoreUpdates),
+            (b) =>
+              b.set(
+                doc(firestoreDb, 'audit_logs', log.id),
+                toAuditPayload(log, workspaceOwnerUid)
+              ),
+          ],
+          `system_users/${id}`
+        ).then(() =>
+          syncUserGrantToFirestore(updatedUser, workspaceOwnerUid, firebaseUser.uid, target.email)
+        )
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const updateUserRole: HotelContextValue['updateUserRole'] = (id, role) => {
+    void updateSystemUser(id, { role });
   };
 
   const restoreBackup: HotelContextValue['restoreBackup'] = (backup) => {
-    if (!firebaseUser) return;
+    if (!isAuthenticated) return;
     const log = createAuditLog(
       'System',
       'BACKUP_RESTORE',
@@ -1842,21 +6092,108 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
     const nextDb: HotelDatabase = {
       ...backup,
+      tables: [],
+      menuItems:
+        Array.isArray(backup.menuItems) && backup.menuItems.length > 0
+          ? normalizeStrictMenuItems(backup.menuItems)
+          : db.menuItems,
+      orders: Array.isArray(backup.orders) ? backup.orders : [],
+      bills: Array.isArray(backup.bills) ? backup.bills : [],
       requisitions: Array.isArray(backup.requisitions) ? backup.requisitions : [],
+      storePurchases: Array.isArray(backup.storePurchases) ? backup.storePurchases : [],
+      storeReconciliations: Array.isArray(backup.storeReconciliations)
+        ? backup.storeReconciliations
+        : [],
+      barSales: Array.isArray(backup.barSales) ? backup.barSales : [],
+      kitchenBonos: Array.isArray(backup.kitchenBonos) ? backup.kitchenBonos : [],
+      cashierHandovers: Array.isArray(backup.cashierHandovers) ? backup.cashierHandovers : [],
+      financeSubmissions: Array.isArray(backup.financeSubmissions)
+        ? backup.financeSubmissions
+        : [],
+      bottleReturns: Array.isArray(backup.bottleReturns) ? backup.bottleReturns : [],
+      dayLocks: Array.isArray(backup.dayLocks) ? backup.dayLocks : [],
       catalogHydrated: true,
       auditLogs: [log, ...(backup.auditLogs ?? [])],
     };
     setDb(nextDb);
-    runAsyncFirestore(seedDatabaseToFirestore(nextDb, firebaseUser, true));
+    if (firebaseUser && workspaceOwnerUid) {
+      runAsyncFirestore(seedDatabaseToFirestore(nextDb, workspaceOwnerUid, firebaseUser.uid, true));
+    }
   };
 
   const wipeTestData: HotelContextValue['wipeTestData'] = async (scope) => {
-    if (!firebaseUser) return { deletedDocs: 0 };
-    const result = await wipeTestDataFromFirestore(scope, firebaseUser, db.inventory);
+    if (!isAuthenticated) return { deletedDocs: 0 };
+    let deletedDocs = 0;
+
+    if (firebaseUser && workspaceOwnerUid) {
+      const res = await wipeTestDataFromFirestore(
+        scope,
+        workspaceOwnerUid,
+        db.inventory,
+        []
+      );
+      deletedDocs = res.deletedDocs;
+    } else {
+      if (scope === 'pos_orders_bills')
+        deletedDocs = db.orders.length + db.bills.length + db.barSales.length + db.kitchenBonos.length;
+      else if (scope === 'transactions')
+        deletedDocs =
+          db.transactions.length +
+          db.cashierHandovers.length +
+          db.financeSubmissions.length +
+          db.dayLocks.length;
+      else if (scope === 'audit_logs') deletedDocs = db.auditLogs.length;
+      else if (scope === 'staff_payroll')
+        deletedDocs = db.employees.length + db.loans.length + db.payrollRuns.length;
+      else if (scope === 'movements_requisitions')
+        deletedDocs =
+          db.movements.length +
+          db.requisitions.length +
+          db.storePurchases.length +
+          db.storeReconciliations.length +
+          db.bottleReturns.length;
+      else if (scope === 'inventory_all')
+        deletedDocs =
+          db.inventory.length +
+          db.movements.length +
+          db.requisitions.length +
+          db.storePurchases.length +
+          db.storeReconciliations.length +
+          db.bottleReturns.length;
+      else
+        deletedDocs =
+          db.orders.length +
+          db.bills.length +
+          db.barSales.length +
+          db.kitchenBonos.length +
+          db.storePurchases.length +
+          db.storeReconciliations.length +
+          db.bottleReturns.length +
+          db.cashierHandovers.length +
+          db.financeSubmissions.length +
+          db.dayLocks.length +
+          db.inventory.length +
+          db.movements.length +
+          db.requisitions.length +
+          db.employees.length +
+          db.loans.length +
+          db.payrollRuns.length +
+          db.transactions.length +
+          db.auditLogs.length;
+    }
 
     setDb((prev) => {
+      if (scope === 'pos_orders_bills') {
+        return { ...prev, tables: [], orders: [], bills: [], barSales: [], kitchenBonos: [] };
+      }
       if (scope === 'transactions') {
-        return { ...prev, transactions: [] };
+        return {
+          ...prev,
+          transactions: [],
+          cashierHandovers: [],
+          financeSubmissions: [],
+          dayLocks: [],
+        };
       }
       if (scope === 'audit_logs') {
         return { ...prev, auditLogs: [] };
@@ -1870,9 +6207,15 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...prev,
           movements: [],
           requisitions: [],
+          storePurchases: [],
+          storeReconciliations: [],
+          bottleReturns: [],
           inventory: prev.inventory.map((item) => ({
             ...item,
             quantity: 0,
+            kitchenQty: 0,
+            barQty: 0,
+            jebenaQty: 0,
             wacCost: 0,
             layers: [],
             lastUpdated: today,
@@ -1886,11 +6229,25 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           inventory: [],
           movements: [],
           requisitions: [],
+          storePurchases: [],
+          storeReconciliations: [],
+          bottleReturns: [],
         };
       }
       return {
         ...prev,
         catalogHydrated: false,
+        tables: [],
+        orders: [],
+        bills: [],
+        barSales: [],
+        kitchenBonos: [],
+        storePurchases: [],
+        storeReconciliations: [],
+        bottleReturns: [],
+        cashierHandovers: [],
+        financeSubmissions: [],
+        dayLocks: [],
         inventory: [],
         movements: [],
         requisitions: [],
@@ -1902,7 +6259,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     });
 
-    return result;
+    return { deletedDocs };
   };
 
   return (
@@ -1910,9 +6267,22 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       value={{
         db,
         firebaseUser,
+        authToken,
+        isPasswordSession,
+        needsAdminSetup,
         authReady,
-        workspaceLoading: Boolean(firebaseUser && !workspaceReady),
+        workspaceLoading: Boolean(
+          (firebaseUser && !workspaceReady && !authError) ||
+            (isPasswordSession && !workspaceReady && !authError)
+        ),
+        authError,
+        retryWorkspaceConnection,
+        loginWithPassword,
+        setupAdminPassword,
+        verifyManagerOverride,
         isAdminUser,
+        isAdminAccount,
+        isTerminalRoleLocked,
         signOutUser,
         language: prefs.language,
         setLanguage,
@@ -1921,12 +6291,16 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setCalendarMode,
         activeUser,
         setActiveUserId,
+        signInWithStaffPin,
+        clearTerminalRoleLock,
         permissions,
         activeModule,
         setActiveModule,
         quickActionModal,
         setQuickActionModal,
         addInventoryItem,
+        updateInventoryPricing,
+        updateFixedAsset,
         recordStockIn,
         recordStockOut,
         recordWastage,
@@ -1934,6 +6308,36 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         fulfillRequisition,
         rejectRequisition,
         reloadCatalogFromCsv,
+        placeTableOrder,
+        updateOrderItemStatus,
+        requestTableBill,
+        voidOrderItem,
+        applyBillDiscount,
+        settleTableBill,
+        upsertMenuItem,
+        toggleMenuAvailability,
+        isDateLocked,
+        createStorePurchase,
+        receiveStorePurchase,
+        submitStoreReconciliation,
+        confirmStoreReconciliation,
+        confirmRequisitionReceipt,
+        recordBarSale,
+        syncBarBonoCashier,
+        voidBarSale,
+        recordKitchenBono,
+        syncKitchenBonoCashier,
+        voidKitchenBono,
+        submitCashierHandover,
+        receiveCashierHandover,
+        submitFinanceToOwner,
+        acknowledgeFinanceSubmission,
+        approvePayrollRun,
+        recordBottleReturn,
+        confirmBottleReturn,
+        updateBottleReturnProgress,
+        settleCreditTransaction,
+        unlockDay,
         addEmployee,
         updateEmployeeStatus,
         addStaffLoan,
@@ -1943,6 +6347,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateTransactionStatus,
         deleteTransaction,
         addSystemUser,
+        updateSystemUser,
         updateUserRole,
         restoreBackup,
         wipeTestData,

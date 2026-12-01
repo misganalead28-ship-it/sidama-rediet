@@ -1,0 +1,2261 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BarChart3,
+  Boxes,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Crown,
+  Eye,
+  EyeOff,
+  FileCheck2,
+  PackagePlus,
+  Search,
+  Users,
+  X,
+} from 'lucide-react';
+import { useHotel } from '../../context/HotelContext';
+import { PaymentMethod } from '../../types/hotel';
+import {
+  formatDisplayDate,
+  formatETB,
+  formatMonthLabel,
+  getTodayISO,
+  toEthiopianDate,
+} from '../../utils/ethiopianCalendar';
+import { exportToCSV } from '../../utils/exportUtils';
+import { PrintHeader } from '../common/PrintHeader';
+import { TableExportBar } from '../common/TableExportBar';
+
+type OwnerViewMode = 'operations' | 'complete_info';
+type PeriodGranularity = 'day' | 'month' | 'year';
+type InfoDomain =
+  | 'all'
+  | 'income'
+  | 'expenses'
+  | 'bonos'
+  | 'store'
+  | 'crates'
+  | 'assets'
+  | 'credit_handovers'
+  | 'payroll_loans';
+
+const SUPPLIER_PRESETS = [
+  'Local Market (Aleta Wondo)',
+  'BGI Ethiopia',
+  'East Africa Bottling',
+  'Habesha Breweries',
+  'Sidama Coffee Cooperative',
+  'Hawassa Wholesale',
+];
+
+const PAYMENT_OPTIONS: PaymentMethod[] = ['Cash', 'Bank Transfer', 'Telebirr', 'CBE Birr'];
+
+export const OwnerManagerModule: React.FC = () => {
+  const {
+    db,
+    language,
+    calendarMode,
+    permissions,
+    setActiveModule,
+    createStorePurchase,
+    confirmStoreReconciliation,
+    fulfillRequisition,
+    rejectRequisition,
+    approvePayrollRun,
+    acknowledgeFinanceSubmission,
+  } = useHotel();
+
+  const todayISO = getTodayISO();
+
+  // Top-level Owner Mode Switch: Daily Operations vs Complete Info Center (LOV)
+  const [ownerMode, setOwnerMode] = useState<OwnerViewMode>('operations');
+
+  // Complete Info Center LOV State (Day / Month / Year + Domain)
+  const [granularity, setGranularity] = useState<PeriodGranularity>('day');
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(todayISO);
+  const [infoDomain, setInfoDomain] = useState<InfoDomain>('all');
+
+  // Stock-In Purchase form state (LOV + buttons)
+  const [selectedItemId, setSelectedItemId] = useState(db.inventory[0]?.id ?? '');
+  const [qty, setQty] = useState('1');
+  const [unitCost, setUnitCost] = useState('');
+  const [supplier, setSupplier] = useState(SUPPLIER_PRESETS[0]);
+  const [invoiceNo, setInvoiceNo] = useState('');
+  const [postExpense, setPostExpense] = useState(true);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
+
+  // Feedback & on-demand toggles
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showStockMonitor, setShowStockMonitor] = useState(false);
+  const [stockSearch, setStockSearch] = useState('');
+  const [showPurchaseHistory, setShowPurchaseHistory] = useState(false);
+
+  const selectedItem = useMemo(
+    () => db.inventory.find((i) => i.id === selectedItemId) ?? db.inventory[0],
+    [db.inventory, selectedItemId]
+  );
+
+  const pendingReconciliations = useMemo(
+    () => db.storeReconciliations.filter((r) => r.status === 'Pending Confirmation'),
+    [db.storeReconciliations]
+  );
+
+  const pendingOwnerReqs = useMemo(
+    () =>
+      db.requisitions.filter(
+        (r) => r.status === 'Pending' && (r.requestTarget === 'owner' || r.department === 'Main Store')
+      ),
+    [db.requisitions]
+  );
+
+  const pendingPayrolls = useMemo(
+    () => db.payrollRuns.filter((p) => p.approvalStatus !== 'Approved'),
+    [db.payrollRuns]
+  );
+
+  const pendingFinanceSubs = useMemo(
+    () => db.financeSubmissions.filter((f) => f.status === 'Submitted to Owner'),
+    [db.financeSubmissions]
+  );
+
+  const stockMonitorRows = useMemo(() => {
+    const inMap = new Map<string, number>();
+    const outMap = new Map<string, number>();
+    db.movements.forEach((m) => {
+      if (m.type === 'stock_in') {
+        inMap.set(m.itemId, (inMap.get(m.itemId) ?? 0) + m.quantity);
+      } else {
+        outMap.set(m.itemId, (outMap.get(m.itemId) ?? 0) + m.quantity);
+      }
+    });
+
+    return db.inventory
+      .filter((item) => {
+        if (!stockSearch.trim()) return true;
+        const q = stockSearch.toLowerCase();
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.amharicName.toLowerCase().includes(q) ||
+          item.sku.toLowerCase().includes(q)
+        );
+      })
+      .map((item) => ({
+        ...item,
+        totalIn: inMap.get(item.id) ?? 0,
+        totalOut: outMap.get(item.id) ?? 0,
+      }));
+  }, [db.inventory, db.movements, stockSearch]);
+
+  // =========================================================================
+  // OWNER COMPLETE INFORMATION CENTER (LOV: BY DAY / BY MONTH / BY YEAR)
+  // =========================================================================
+  const periodOptions = useMemo(() => {
+    const dateSet = new Set<string>([todayISO]);
+    db.transactions.forEach((t) => t.date && dateSet.add(t.date.slice(0, 10)));
+    db.storePurchases.forEach((p) => p.date && dateSet.add(p.date.slice(0, 10)));
+    db.movements.forEach((m) => m.date && dateSet.add(m.date.slice(0, 10)));
+    db.barSales.forEach((b) => b.date && dateSet.add(b.date.slice(0, 10)));
+    db.kitchenBonos.forEach((k) => k.date && dateSet.add(k.date.slice(0, 10)));
+    db.bottleReturns.forEach((br) => br.date && dateSet.add(br.date.slice(0, 10)));
+    db.cashierHandovers.forEach((ch) => ch.date && dateSet.add(ch.date.slice(0, 10)));
+    db.financeSubmissions.forEach((fs) => fs.date && dateSet.add(fs.date.slice(0, 10)));
+    db.storeReconciliations.forEach((sr) => sr.date && dateSet.add(sr.date.slice(0, 10)));
+    db.payrollRuns.forEach((pr) => pr.processedDate && dateSet.add(pr.processedDate.slice(0, 10)));
+    db.loans.forEach((ln) => ln.issuedDate && dateSet.add(ln.issuedDate.slice(0, 10)));
+
+    const days = Array.from(dateSet)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort((a, b) => b.localeCompare(a));
+
+    const months = Array.from(
+      new Set([
+        todayISO.slice(0, 7),
+        ...days.map((d) => d.slice(0, 7)),
+        ...db.payrollRuns.map((pr) => pr.monthKey).filter((m) => /^\d{4}-\d{2}$/.test(m)),
+      ])
+    ).sort((a, b) => b.localeCompare(a));
+
+    const years = Array.from(
+      new Set([todayISO.slice(0, 4), ...months.map((m) => m.slice(0, 4))])
+    ).sort((a, b) => b.localeCompare(a));
+
+    return { days, months, years };
+  }, [db, todayISO]);
+
+  const handleGranularityChange = (next: PeriodGranularity) => {
+    setGranularity(next);
+    if (next === 'day') setSelectedPeriod(todayISO);
+    else if (next === 'month') setSelectedPeriod(todayISO.slice(0, 7));
+    else setSelectedPeriod(todayISO.slice(0, 4));
+  };
+
+  const matchesSelectedPeriod = useMemo(() => {
+    return (dateStr?: string) => {
+      if (!dateStr) return selectedPeriod === 'ALL';
+      if (selectedPeriod === 'ALL') return true;
+      if (granularity === 'day') return dateStr.slice(0, 10) === selectedPeriod;
+      if (granularity === 'month') return dateStr.slice(0, 7) === selectedPeriod;
+      return dateStr.slice(0, 4) === selectedPeriod;
+    };
+  }, [granularity, selectedPeriod]);
+
+  const selectedPeriodLabel = useMemo(() => {
+    if (selectedPeriod === 'ALL') {
+      return language === 'am' ? 'ሁሉም የተመዘገቡ ጊዜያት' : 'All Recorded Periods';
+    }
+    if (granularity === 'day') {
+      return formatDisplayDate(selectedPeriod, calendarMode, language);
+    }
+    if (granularity === 'month') {
+      return formatMonthLabel(selectedPeriod, calendarMode, language);
+    }
+    const et = toEthiopianDate(`${selectedPeriod}-06-01`);
+    return `${selectedPeriod} (${et.year} ${language === 'am' ? 'ዓ.ም' : 'E.C.'})`;
+  }, [selectedPeriod, granularity, calendarMode, language]);
+
+  const completeReportData = useMemo(() => {
+    const txs = db.transactions.filter((t) => matchesSelectedPeriod(t.date));
+    const incomeTxs = txs.filter((t) => t.type === 'income' && t.status !== 'Rejected');
+    const expenseTxs = txs.filter((t) => t.type === 'expense' && t.status !== 'Rejected');
+
+    const totalIncome = incomeTxs.reduce((s, t) => s + t.amount, 0);
+    const unsettledCredit = incomeTxs
+      .filter((t) => t.isCredit && !t.creditSettled)
+      .reduce((s, t) => s + t.amount, 0);
+    const cashDigitalIncome = totalIncome - unsettledCredit;
+
+    const totalExpenses = expenseTxs.reduce((s, t) => s + t.amount, 0);
+    const netBalance = totalIncome - totalExpenses;
+
+    const purchases = db.storePurchases.filter((p) => matchesSelectedPeriod(p.date));
+    const purchasesTotal = purchases.reduce((s, p) => s + p.totalCost, 0);
+
+    const periodBarSales = db.barSales.filter((b) => matchesSelectedPeriod(b.date));
+    const periodKitchenBonos = db.kitchenBonos.filter((k) => matchesSelectedPeriod(k.date));
+
+    const validBar = periodBarSales.filter((b) => !b.voided && b.cashierStatus !== 'Voided');
+    const validKitchen = periodKitchenBonos.filter(
+      (k) => !k.voided && k.cashierStatus !== 'Voided'
+    );
+    const barTotal = validBar.reduce((s, b) => s + b.totalAmount, 0);
+    const kitchenTicketTotal = validKitchen
+      .filter((k) => (k.ticketType ?? 'kitchen_ticket') === 'kitchen_ticket')
+      .reduce((s, k) => s + k.totalAmount, 0);
+    const butcheryTotal = validKitchen
+      .filter((k) => k.ticketType === 'butchery_bono')
+      .reduce((s, k) => s + k.totalAmount, 0);
+    const jebenaTotal = validKitchen
+      .filter((k) => k.ticketType === 'jebena_buna')
+      .reduce((s, k) => s + k.totalAmount, 0);
+    const voidedCount =
+      periodBarSales.filter((b) => b.voided || b.cashierStatus === 'Voided').length +
+      periodKitchenBonos.filter((k) => k.voided || k.cashierStatus === 'Voided').length;
+
+    const movements = db.movements.filter((m) => matchesSelectedPeriod(m.date));
+    const stockInVal = movements
+      .filter((m) => m.type === 'stock_in')
+      .reduce((s, m) => s + m.totalValue, 0);
+    const stockOutVal = movements
+      .filter((m) => m.type === 'stock_out')
+      .reduce((s, m) => s + m.totalValue, 0);
+
+    const consumableItems = db.inventory.filter((i) => i.category !== 'fixed_assets');
+    const consumableStockValue = consumableItems.reduce((s, i) => s + i.quantity * i.wacCost, 0);
+
+    const fixedAssets = db.inventory.filter((i) => i.category === 'fixed_assets');
+    const fixedAssetsValue = fixedAssets.reduce((s, a) => s + a.quantity * a.wacCost, 0);
+    const fixedAssetsRepair = fixedAssets.filter(
+      (a) => (a.assetStatus ?? 'Active') === 'Under Repair'
+    ).length;
+
+    const bottleEntries = db.bottleReturns.filter((b) => matchesSelectedPeriod(b.date));
+    const openCrates = db.bottleReturns
+      .filter((b) => b.unit === 'Crate' && (b.returnStatus ?? 'Pending') !== 'Full Return')
+      .reduce((s, b) => s + Math.max(0, b.quantity - (b.returnedQty ?? 0)), 0);
+    const openBottles = db.bottleReturns
+      .filter((b) => b.unit === 'Bottle' && (b.returnStatus ?? 'Pending') !== 'Full Return')
+      .reduce((s, b) => s + Math.max(0, b.quantity - (b.returnedQty ?? 0)), 0);
+
+    const handovers = db.cashierHandovers.filter((h) => matchesSelectedPeriod(h.date));
+    const financeSubs = db.financeSubmissions.filter((f) => matchesSelectedPeriod(f.date));
+    const reconciliations = db.storeReconciliations.filter((r) => matchesSelectedPeriod(r.date));
+
+    const payrolls = db.payrollRuns.filter(
+      (p) => matchesSelectedPeriod(p.processedDate) || matchesSelectedPeriod(p.monthKey)
+    );
+    const payrollNetTotal = payrolls.reduce((s, p) => s + p.totalNetPay, 0);
+
+    const periodLoans = db.loans.filter((l) => matchesSelectedPeriod(l.issuedDate));
+    const activeLoanBalance = db.loans
+      .filter((l) => l.status === 'Active')
+      .reduce((s, l) => s + l.remainingBalance, 0);
+
+    return {
+      incomeTxs,
+      expenseTxs,
+      totalIncome,
+      cashDigitalIncome,
+      unsettledCredit,
+      totalExpenses,
+      netBalance,
+      purchases,
+      purchasesTotal,
+      periodBarSales,
+      periodKitchenBonos,
+      barTotal,
+      kitchenTicketTotal,
+      butcheryTotal,
+      jebenaTotal,
+      totalBonoValue: barTotal + kitchenTicketTotal + butcheryTotal + jebenaTotal,
+      totalBonoCount: validBar.length + validKitchen.length,
+      voidedCount,
+      movements,
+      stockInVal,
+      stockOutVal,
+      consumableItems,
+      consumableStockValue,
+      fixedAssets,
+      fixedAssetsValue,
+      fixedAssetsRepair,
+      bottleEntries,
+      openCrates,
+      openBottles,
+      handovers,
+      financeSubs,
+      reconciliations,
+      payrolls,
+      payrollNetTotal,
+      periodLoans,
+      activeLoanBalance,
+    };
+  }, [db, matchesSelectedPeriod]);
+
+  const handleSelectItem = (id: string) => {
+    setSelectedItemId(id);
+    const found = db.inventory.find((i) => i.id === id);
+    if (found && found.wacCost > 0) {
+      setUnitCost(String(found.wacCost));
+    }
+  };
+
+  const handleStockInPurchase = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedItem) return;
+    const qNum = Number(qty);
+    const cNum = Number(unitCost || selectedItem.wacCost || 0);
+    const res = createStorePurchase({
+      itemId: selectedItem.id,
+      quantity: qNum,
+      unitCost: cNum,
+      supplierName: supplier,
+      invoiceNumber: invoiceNo.trim() || undefined,
+      date: todayISO,
+      postExpenseToFinance: postExpense,
+      paymentMethod,
+    });
+    if (!res.ok) {
+      setFeedback({ ok: false, text: res.error ?? 'Failed to record purchase.' });
+      return;
+    }
+    setFeedback({
+      ok: true,
+      text:
+        language === 'am'
+          ? `${qNum} ${selectedItem.unit} ${selectedItem.amharicName || selectedItem.name} ወደ ስቶር ርክክብ ተልኳል።`
+          : `Sent ${qNum} ${selectedItem.unit} of ${selectedItem.name} to Storekeeper for receipt.`,
+    });
+    setQty('1');
+    setInvoiceNo('');
+  };
+
+  const exportCompletePeriodCsv = () => {
+    exportToCSV(
+      `owner-complete-report-${granularity}-${selectedPeriod}`,
+      ['Section', 'Record Count', 'Total Value / Balance (ETB)', 'Details'],
+      [
+        [
+          'Income & Collected Sales',
+          completeReportData.incomeTxs.length,
+          completeReportData.totalIncome,
+          `Cash/Digital: ${completeReportData.cashDigitalIncome} · Unsettled Credit: ${completeReportData.unsettledCredit}`,
+        ],
+        [
+          'Expenses',
+          completeReportData.expenseTxs.length,
+          completeReportData.totalExpenses,
+          `Net Balance: ${completeReportData.netBalance}`,
+        ],
+        [
+          'Store Purchases',
+          completeReportData.purchases.length,
+          completeReportData.purchasesTotal,
+          'Owner purchases sent to Store',
+        ],
+        [
+          '4-Stream Bonos (Bar, Kitchen, Butchery, Jebena)',
+          completeReportData.totalBonoCount,
+          completeReportData.totalBonoValue,
+          `Bar: ${completeReportData.barTotal} | Kitchen: ${completeReportData.kitchenTicketTotal} | Butchery: ${completeReportData.butcheryTotal} | Jebena: ${completeReportData.jebenaTotal} | Voids: ${completeReportData.voidedCount}`,
+        ],
+        [
+          'Store Stock Movements & Balance',
+          completeReportData.movements.length,
+          completeReportData.consumableStockValue,
+          `Period In: ${completeReportData.stockInVal} | Period Out: ${completeReportData.stockOutVal}`,
+        ],
+        [
+          'Empty Crates & Bottles',
+          completeReportData.bottleEntries.length,
+          0,
+          `Open Crates: ${completeReportData.openCrates} | Open Bottles: ${completeReportData.openBottles}`,
+        ],
+        [
+          'Fixed Assets Register',
+          completeReportData.fixedAssets.length,
+          completeReportData.fixedAssetsValue,
+          `Under Repair: ${completeReportData.fixedAssetsRepair}`,
+        ],
+        [
+          'Payroll Runs',
+          completeReportData.payrolls.length,
+          completeReportData.payrollNetTotal,
+          `Active Staff Loan Balance: ${completeReportData.activeLoanBalance}`,
+        ],
+      ]
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <PrintHeader
+        reportTitle={
+          ownerMode === 'complete_info'
+            ? 'Sidama Rediet Hotel — Owner Complete Information Report'
+            : 'Sidama Rediet Hotel — Owner & Manager Operations'
+        }
+        reportSubtitle={
+          ownerMode === 'complete_info'
+            ? `${granularity.toUpperCase()}: ${selectedPeriodLabel}`
+            : `As of ${formatDisplayDate(todayISO, calendarMode, language)}`
+        }
+      />
+
+      {/* Header */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
+        <div className="h-1 bg-amber-500" />
+        <div className="p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+                <Crown className="w-5 h-5" />
+              </div>
+              <div>
+                <h1 className="text-xl font-bold text-slate-950">
+                  {language === 'am' ? 'ባለቤት / ማኔጀር (Owner / Manager)' : 'Owner / Manager'}
+                </h1>
+                <p className="text-xs text-slate-500">
+                  {language === 'am'
+                    ? 'ወደ ስቶር ዕቃ ማስገባት፣ ሂሳብ መተሳሰብ፣ ደሞዝ ማጽደቅ እና የተሟላ መረጃ በቀናት/በወር/በዓመት መመልከት'
+                    : 'Stock-In purchases, reconciliation, payroll approval & complete reports by Day / Month / Year (LOV)'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowStockMonitor(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Boxes className="w-4 h-4 text-amber-400" />
+                <span>{language === 'am' ? 'የስቶር ስቶክ ክትትል' : 'Monitor Store Stock'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPurchaseHistory((v) => !v)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {showPurchaseHistory ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                <span>{language === 'am' ? 'የግዢ ዝርዝር' : 'Purchase History'}</span>
+              </button>
+              {permissions.canManageUsers && (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('audit')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-amber-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Users className="w-4 h-4" />
+                  <span>{language === 'am' ? 'የሰራተኞች መግቢያ' : 'Staff Accounts'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Primary Owner View Switch */}
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setOwnerMode('operations')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                ownerMode === 'operations'
+                  ? 'bg-slate-900 text-amber-400 border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <PackagePlus className="w-4 h-4" />
+              <span>
+                {language === 'am' ? 'ዕለታዊ አስተዳደር እና ፈቃድ' : 'Owner Operations & Approvals'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOwnerMode('complete_info')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                ownerMode === 'complete_info'
+                  ? 'bg-slate-900 text-amber-400 border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              <span>
+                {language === 'am'
+                  ? 'የተሟላ መረጃ (በቀናት / በወር / በዓመት - LOV)'
+                  : 'Complete Information Center (Day / Month / Year LOV)'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 no-print ${
+            feedback.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* VIEW 1: OWNER OPERATIONS & APPROVALS                                */}
+      {/* =================================================================== */}
+      {ownerMode === 'operations' && (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Card 1: Stock-In Purchase to Store (LOV + Action Button) */}
+            <form
+              onSubmit={handleStockInPurchase}
+              className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+            >
+              <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+                <PackagePlus className="w-5 h-5 text-amber-600" />
+                <h2 className="text-base font-bold text-slate-950">
+                  {language === 'am'
+                    ? 'ወደ ስቶር ዕቃ ማስገባት (Stock-In)'
+                    : 'Stock-In Purchase to Store'}
+                </h2>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'እቃ ይምረጡ (LOV)' : 'Select Item (LOV)'}
+                  </label>
+                  <select
+                    value={selectedItem?.id ?? ''}
+                    onChange={(e) => handleSelectItem(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  >
+                    {db.inventory.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {language === 'am' ? item.amharicName || item.name : item.name} ({item.unit}) —
+                        Bal: {item.quantity}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {language === 'am' ? 'ብዛት (Qty)' : 'Quantity'}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={qty}
+                      onChange={(e) => setQty(e.target.value)}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {language === 'am' ? 'መለኪያ' : 'Unit'}
+                    </label>
+                    <div className="px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-700 truncate">
+                      {selectedItem?.unit ?? 'Unit'}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {language === 'am' ? 'የአንዱ ዋጋ (ETB)' : 'Unit Cost (ETB)'}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={unitCost}
+                      onChange={(e) => setUnitCost(e.target.value)}
+                      placeholder={String(selectedItem?.wacCost || 100)}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'አቅራቢ (Supplier)' : 'Supplier (LOV)'}
+                  </label>
+                  <select
+                    value={supplier}
+                    onChange={(e) => setSupplier(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm"
+                  >
+                    {SUPPLIER_PRESETS.map((sup) => (
+                      <option key={sup} value={sup}>
+                        {sup}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 items-center">
+                  <input
+                    type="text"
+                    value={invoiceNo}
+                    onChange={(e) => setInvoiceNo(e.target.value)}
+                    placeholder={language === 'am' ? 'ደረሰኝ ቁጥር (አማራጭ)' : 'Invoice # (Optional)'}
+                    className="px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                  <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={postExpense}
+                      onChange={(e) => setPostExpense(e.target.checked)}
+                      className="rounded border-slate-300 text-slate-900 focus:ring-amber-500"
+                    />
+                    <span>{language === 'am' ? 'ወደ ወጪ መዝግብ' : 'Record Expense in Finance'}</span>
+                  </label>
+                </div>
+
+                {postExpense && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {PAYMENT_OPTIONS.map((pm) => (
+                      <button
+                        key={pm}
+                        type="button"
+                        onClick={() => setPaymentMethod(pm)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                          paymentMethod === pm
+                            ? 'bg-slate-900 text-amber-400 border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {pm}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold rounded-xl transition-colors cursor-pointer"
+                >
+                  {language === 'am' ? 'ግዢውን ለስቶር ኪፐር ላክ' : 'Confirm Purchase & Send to Store'}
+                </button>
+              </div>
+            </form>
+
+            {/* Card 2: Approvals & Reconciliations */}
+            <div className="space-y-4">
+              {/* Storekeeper Reconciliation */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <ClipboardCheck className="w-5 h-5 text-amber-600" />
+                    <h2 className="text-sm font-bold text-slate-950">
+                      {language === 'am'
+                        ? 'ከስቶር ኪፐር ጋር ሂሳብ መተሳሰብ'
+                        : 'Storekeeper Reconciliation'}
+                    </h2>
+                  </div>
+                  <span className="text-xs font-mono font-bold text-slate-500 tabular-nums">
+                    {pendingReconciliations.length}
+                  </span>
+                </div>
+
+                {pendingReconciliations.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2">
+                    {language === 'am'
+                      ? 'ምንም ያልተረጋገጠ የስቶር ማተሳሰቢያ የለም።'
+                      : 'No pending storekeeper reconciliations.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {pendingReconciliations.map((rec) => (
+                      <div
+                        key={rec.id}
+                        className="p-3.5 rounded-lg bg-amber-50/60 border border-amber-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                      >
+                        <div className="space-y-0.5 text-xs">
+                          <div className="font-bold text-slate-950">{rec.periodLabel}</div>
+                          <div className="text-slate-600 tabular-nums">
+                            {rec.submittedBy} · In {formatETB(rec.totalStockInValue)} · Out{' '}
+                            {formatETB(rec.totalStockOutValue)} · System Rem{' '}
+                            <strong className="text-slate-950">
+                              {formatETB(rec.remainingStoreValue)}
+                            </strong>
+                          </div>
+                          {rec.physicalStockValue !== undefined && (() => {
+                            const variance =
+                              rec.varianceAmount ?? rec.physicalStockValue - rec.remainingStoreValue;
+                            return (
+                              <div className="tabular-nums text-slate-700">
+                                {language === 'am' ? 'የተቆጠረ ስቶክ' : 'Physical Count'}:{' '}
+                                <strong className="font-mono text-slate-950">
+                                  {formatETB(rec.physicalStockValue)}
+                                </strong>{' '}
+                                · {language === 'am' ? 'ልዩነት' : 'Variance'}:{' '}
+                                <strong
+                                  className={`font-mono ${
+                                    variance >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                                  }`}
+                                >
+                                  {variance > 0 ? `+${formatETB(variance)}` : formatETB(variance)}
+                                </strong>
+                              </div>
+                            );
+                          })()}
+                          {rec.varianceNote && (
+                            <div className="text-slate-500">{rec.varianceNote}</div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const r = confirmStoreReconciliation(rec.id);
+                            setFeedback({
+                              ok: r.ok,
+                              text: r.ok
+                                ? language === 'am'
+                                  ? 'የስቶር ሂሳብ ተተሳስቧል።'
+                                  : 'Store reconciliation confirmed.'
+                                : r.error ?? 'Error',
+                            });
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer shrink-0"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{language === 'am' ? 'ሂሳቡን አጽድቅ' : 'Confirm Reconciliation'}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Storekeeper Replenishment Requests */}
+                {pendingOwnerReqs.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <div className="text-xs font-bold text-slate-700">
+                      {language === 'am'
+                        ? 'የስቶር ኪፐር የእቃ ጥያቄዎች'
+                        : 'Storekeeper Replenishment Requests'}
+                    </div>
+                    {pendingOwnerReqs.map((req) => (
+                      <div
+                        key={req.id}
+                        className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div>
+                          <div className="font-bold text-slate-900">
+                            {req.quantity} {req.unit} · {req.itemName}
+                          </div>
+                          <div className="text-slate-500">
+                            {req.requestedBy} · {formatDisplayDate(req.date, calendarMode, language)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => fulfillRequisition(req.id)}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold rounded-lg cursor-pointer"
+                          >
+                            {language === 'am' ? 'ፍቀድ' : 'Approve'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => rejectRequisition(req.id)}
+                            className="px-2.5 py-1.5 bg-white border border-slate-300 text-rose-700 font-semibold rounded-lg cursor-pointer"
+                          >
+                            {language === 'am' ? 'ተው' : 'Reject'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Payroll Approval */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <FileCheck2 className="w-5 h-5 text-emerald-700" />
+                    <h2 className="text-sm font-bold text-slate-950">
+                      {language === 'am' ? 'የሰራተኞችን ደሞዝ መፍቀድ (Payroll)' : 'Staff Payroll Approval'}
+                    </h2>
+                  </div>
+                  <span className="text-xs font-mono font-bold text-slate-500 tabular-nums">
+                    {pendingPayrolls.length}
+                  </span>
+                </div>
+
+                {pendingPayrolls.length === 0 ? (
+                  <div className="flex items-center gap-2 text-xs text-emerald-700 py-2">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {language === 'am'
+                        ? 'ሁሉም የቀረቡ ደሞዞች ጸድቀዋል።'
+                        : 'All submitted payroll runs are approved.'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {pendingPayrolls.map((run) => (
+                      <div
+                        key={run.id}
+                        className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                      >
+                        <div className="text-xs space-y-0.5">
+                          <div className="font-bold text-slate-950">
+                            {run.monthLabel} · {run.lines.length} Staff
+                          </div>
+                          <div className="text-slate-600 tabular-nums">
+                            Gross {formatETB(run.totalGross)} · Net Pay{' '}
+                            <strong className="text-emerald-800">{formatETB(run.totalNetPay)}</strong>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const r = approvePayrollRun(run.id);
+                            setFeedback({
+                              ok: r.ok,
+                              text: r.ok
+                                ? language === 'am'
+                                  ? `የ${run.monthLabel} ደሞዝ ጸድቋል።`
+                                  : `Payroll for ${run.monthLabel} approved.`
+                                : r.error ?? 'Error',
+                            });
+                          }}
+                          className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0"
+                        >
+                          {language === 'am' ? 'ደሞዙን ፍቀድ' : 'Approve Payroll'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Finance -> Owner Submissions */}
+              {pendingFinanceSubs.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                  <div className="text-sm font-bold text-slate-950">
+                    {language === 'am' ? 'ከፋይናንስ የቀረበ ርክክብ' : 'Finance Submissions to Owner'}
+                  </div>
+                  {pendingFinanceSubs.map((sub) => (
+                    <div
+                      key={sub.id}
+                      className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="tabular-nums">
+                        <div className="font-bold text-slate-900">{sub.periodLabel}</div>
+                        <div className="text-slate-600">
+                          Net Balance: <strong>{formatETB(sub.netBalance)}</strong> · By{' '}
+                          {sub.submittedBy}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => acknowledgeFinanceSubmission(sub.id)}
+                        className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold rounded-lg cursor-pointer shrink-0"
+                      >
+                        {language === 'am' ? 'ተረክቤያለሁ' : 'Acknowledge'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* On-Demand Purchase History Toggle */}
+          {showPurchaseHistory && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-900">
+                  {language === 'am' ? 'ወደ ስቶር የተላኩ ግዢዎች' : 'Store Purchase Orders'}
+                </span>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `store-purchases-${todayISO}`,
+                      ['Date', 'Item', 'Quantity', 'Unit', 'Total Cost (ETB)', 'Supplier', 'Status'],
+                      db.storePurchases.map((p) => [
+                        p.date,
+                        p.itemName,
+                        p.quantity,
+                        p.unit,
+                        p.totalCost,
+                        p.supplierName,
+                        p.status,
+                      ])
+                    )
+                  }
+                />
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Item</th>
+                      <th className="py-2.5 px-4 text-right">Qty</th>
+                      <th className="py-2.5 px-4 text-right">Total (ETB)</th>
+                      <th className="py-2.5 px-4">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {db.storePurchases.map((p) => (
+                      <tr key={p.id}>
+                        <td className="py-2.5 px-4 tabular-nums">
+                          {formatDisplayDate(p.date, calendarMode, language)}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold text-slate-900">{p.itemName}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                          {p.quantity} {p.unit}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                          {formatETB(p.totalCost)}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold">
+                          <span
+                            className={
+                              p.status === 'Received' ? 'text-emerald-700' : 'text-amber-700'
+                            }
+                          >
+                            {p.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* =================================================================== */}
+      {/* VIEW 2: OWNER COMPLETE INFORMATION CENTER (BY DAY / MONTH / YEAR LOV) */}
+      {/* =================================================================== */}
+      {ownerMode === 'complete_info' && (
+        <div className="space-y-6">
+          {/* Period Granularity & LOV Selection Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4 no-print">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-5 h-5 text-amber-600" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-950">
+                    {language === 'am'
+                      ? 'የባለቤት የተሟላ መረጃ (በቀናት / በወር / በዓመት LOV)'
+                      : 'Owner Complete Information Viewer (By Day / Month / Year LOV)'}
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    {language === 'am'
+                      ? `የተመረጠ ጊዜ: ${selectedPeriodLabel}`
+                      : `Showing complete records for: ${selectedPeriodLabel}`}
+                  </p>
+                </div>
+              </div>
+              <TableExportBar onExportCsv={exportCompletePeriodCsv} />
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+              {/* Step 1: Day / Month / Year Switch */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {language === 'am' ? '1. የጊዜ መለኪያ ይምረጡ' : '1. Period View (Day / Month / Year)'}
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'day', en: 'By Day', am: 'በቀናት' },
+                      { id: 'month', en: 'By Month', am: 'በወር' },
+                      { id: 'year', en: 'By Year', am: 'በዓመት' },
+                    ] as const
+                  ).map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => handleGranularityChange(g.id)}
+                      className={`py-2.5 px-3 rounded-lg font-bold border cursor-pointer whitespace-nowrap transition-colors ${
+                        granularity === g.id
+                          ? 'bg-slate-900 text-amber-400 border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {language === 'am' ? g.am : g.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Step 2: Period Value LOV */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {granularity === 'day'
+                    ? language === 'am'
+                      ? '2. ቀን ይምረጡ (Day LOV)'
+                      : '2. Select Date (Day LOV)'
+                    : granularity === 'month'
+                    ? language === 'am'
+                      ? '2. ወር ይምረጡ (Month LOV)'
+                      : '2. Select Month (Month LOV)'
+                    : language === 'am'
+                    ? '2. ዓመት ይምረጡ (Year LOV)'
+                    : '2. Select Year (Year LOV)'}
+                </label>
+                <select
+                  value={selectedPeriod}
+                  onChange={(e) => setSelectedPeriod(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  <option value="ALL">
+                    {granularity === 'day'
+                      ? language === 'am'
+                        ? 'ሁሉም ቀናት (All Recorded Days)'
+                        : 'All Recorded Days'
+                      : granularity === 'month'
+                      ? language === 'am'
+                        ? 'ሁሉም ወራት (All Recorded Months)'
+                        : 'All Recorded Months'
+                      : language === 'am'
+                      ? 'ሁሉም ዓመታት (All Recorded Years)'
+                      : 'All Recorded Years'}
+                  </option>
+                  {granularity === 'day' &&
+                    periodOptions.days.map((d) => (
+                      <option key={d} value={d}>
+                        {formatDisplayDate(d, calendarMode, language)}
+                        {d === todayISO ? (language === 'am' ? ' (ዛሬ)' : ' (Today)') : ''}
+                      </option>
+                    ))}
+                  {granularity === 'month' &&
+                    periodOptions.months.map((m) => (
+                      <option key={m} value={m}>
+                        {formatMonthLabel(m, calendarMode, language)}
+                      </option>
+                    ))}
+                  {granularity === 'year' &&
+                    periodOptions.years.map((y) => {
+                      const etYear = toEthiopianDate(`${y}-06-01`).year;
+                      return (
+                        <option key={y} value={y}>
+                          {y} ({etYear} {language === 'am' ? 'ዓ.ም' : 'E.C.'})
+                        </option>
+                      );
+                    })}
+                </select>
+              </div>
+
+              {/* Step 3: Complete Information Category LOV */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {language === 'am'
+                    ? '3. የመረጃ ዓይነት ይምረጡ (Information LOV)'
+                    : '3. Select Information Area (LOV)'}
+                </label>
+                <select
+                  value={infoDomain}
+                  onChange={(e) => setInfoDomain(e.target.value as InfoDomain)}
+                  className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  <option value="all">
+                    {language === 'am'
+                      ? 'ሁሉም የተሟላ መረጃ (All Complete Information)'
+                      : 'All Complete Information'}
+                  </option>
+                  <option value="income">
+                    {language === 'am' ? 'ገቢ እና ሽያጭ (Income & Sales)' : 'Income & Collected Sales'}
+                  </option>
+                  <option value="expenses">
+                    {language === 'am'
+                      ? 'ወጪ እና የስቶር ግዢዎች (Expenses & Purchases)'
+                      : 'Expenses & Store Purchases'}
+                  </option>
+                  <option value="bonos">
+                    {language === 'am'
+                      ? 'ባር፣ ኪችን፣ ስጋ ቤት እና ጀበና ቡና ቦኖዎች + ስረዛ'
+                      : '4-Stream Bonos & Voids'}
+                  </option>
+                  <option value="store">
+                    {language === 'am'
+                      ? 'የስቶር ስቶክ እና እንቅስቃሴ (Store Stock & Movements)'
+                      : 'Store Stock & Movements'}
+                  </option>
+                  <option value="crates">
+                    {language === 'am'
+                      ? 'ባዶ ሳጥኖች እና ጠርሙሶች (Empty Crates & Bottles)'
+                      : 'Empty Crates & Bottles'}
+                  </option>
+                  <option value="assets">
+                    {language === 'am'
+                      ? 'ቋሚ ንብረቶች መዝገብ (Fixed Assets Register)'
+                      : 'Fixed Assets Register'}
+                  </option>
+                  <option value="credit_handovers">
+                    {language === 'am'
+                      ? 'ዱቤ፣ ርክክብ እና ፋይናንስ (Credit & Handovers)'
+                      : 'Credit, Handovers & Finance'}
+                  </option>
+                  <option value="payroll_loans">
+                    {language === 'am'
+                      ? 'ደሞዝ እና የሰራተኞች ብድር (Payroll & Staff Loans)'
+                      : 'Payroll & Staff Loans'}
+                  </option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Comprehensive 8-Card KPI Strip for Selected Period */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'ጠቅላላ ገቢ' : 'Total Period Income'}
+              </div>
+              <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-emerald-700">
+                {formatETB(completeReportData.totalIncome)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                Cash/Dig: {formatETB(completeReportData.cashDigitalIncome, false)} ·{' '}
+                {completeReportData.incomeTxs.length} tx
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'ጠቅላላ ወጪ እና ግዢ' : 'Period Expenses & Purchases'}
+              </div>
+              <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-rose-700">
+                {formatETB(completeReportData.totalExpenses)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                {language === 'am' ? 'ግዢ' : 'Store POs'}:{' '}
+                {formatETB(completeReportData.purchasesTotal, false)} (
+                {completeReportData.purchases.length})
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'የተጣራ ቀሪ (Net Balance)' : 'Net Period Balance'}
+              </div>
+              <div
+                className={`mt-1.5 text-xl font-bold font-mono tabular-nums ${
+                  completeReportData.netBalance >= 0 ? 'text-slate-950' : 'text-rose-700'
+                }`}
+              >
+                {formatETB(completeReportData.netBalance)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                {language === 'am' ? 'ያልተከፈለ ዱቤ' : 'Unsettled Credit'}:{' '}
+                {formatETB(completeReportData.unsettledCredit, false)}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'የ4ቱ ክፍሎች ቦኖ ሽያጭ' : '4-Stream Bonos Total'}
+              </div>
+              <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-slate-950">
+                {formatETB(completeReportData.totalBonoValue)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                {completeReportData.totalBonoCount} {language === 'am' ? 'ቦኖ' : 'bonos'} ·{' '}
+                <span className={completeReportData.voidedCount > 0 ? 'text-rose-700 font-semibold' : ''}>
+                  {completeReportData.voidedCount} {language === 'am' ? 'የተሰረዙ' : 'voids'}
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'የስቶር ስቶክ እና እንቅስቃሴ' : 'Store Stock & Movements'}
+              </div>
+              <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-950">
+                {formatETB(completeReportData.consumableStockValue)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                In {formatETB(completeReportData.stockInVal, false)} · Out{' '}
+                {formatETB(completeReportData.stockOutVal, false)}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'ባዶ ሳጥኖች እና ጠርሙሶች' : 'Open Empty Crates / Bottles'}
+              </div>
+              <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-amber-700">
+                {completeReportData.openCrates} {language === 'am' ? 'ሳጥን' : 'Crates'} ·{' '}
+                {completeReportData.openBottles} {language === 'am' ? 'ጠርሙስ' : 'Bottles'}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                {completeReportData.bottleEntries.length}{' '}
+                {language === 'am' ? 'የተመዘገቡ በዚህ ጊዜ' : 'entries in period'}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'የቋሚ ንብረቶች ዋጋ' : 'Fixed Assets Register'}
+              </div>
+              <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-950">
+                {formatETB(completeReportData.fixedAssetsValue)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                {completeReportData.fixedAssets.length} {language === 'am' ? 'ዓይነት' : 'assets'} ·{' '}
+                {completeReportData.fixedAssetsRepair} {language === 'am' ? 'በጥገና' : 'under repair'}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'ደሞዝ እና ብድር' : 'Payroll & Active Loans'}
+              </div>
+              <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-950">
+                {formatETB(completeReportData.payrollNetTotal)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                {completeReportData.payrolls.length} {language === 'am' ? 'ደሞዝ' : 'runs'} ·{' '}
+                {language === 'am' ? 'ቀሪ ብድር' : 'Loans'}:{' '}
+                {formatETB(completeReportData.activeLoanBalance, false)}
+              </div>
+            </div>
+          </div>
+
+          {/* All-in-One Executive Matrix when infoDomain === 'all' */}
+          {infoDomain === 'all' && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am'
+                    ? `የተሟላ የባለቤት መረጃ ማጠቃለያ — ${selectedPeriodLabel}`
+                    : `Complete Operational & Financial Breakdown — ${selectedPeriodLabel}`}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+                      <th className="py-2.5 px-4">Domain / Department</th>
+                      <th className="py-2.5 px-4 text-right">Records</th>
+                      <th className="py-2.5 px-4 text-right">Amount / Value (ETB)</th>
+                      <th className="py-2.5 px-4">Summary Details</th>
+                      <th className="py-2.5 px-4 text-right no-print">Inspect</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    <tr>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {language === 'am' ? 'ገቢ እና ሽያጭ (Income)' : 'Income & Collected Sales'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {completeReportData.incomeTxs.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-emerald-700">
+                        {formatETB(completeReportData.totalIncome)}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 tabular-nums">
+                        Cash/Digital {formatETB(completeReportData.cashDigitalIncome, false)} ·
+                        Unsettled Credit {formatETB(completeReportData.unsettledCredit, false)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right no-print">
+                        <button
+                          type="button"
+                          onClick={() => setInfoDomain('income')}
+                          className="text-amber-700 hover:underline font-bold cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {language === 'am'
+                          ? 'ወጪ እና የስቶር ግዢዎች (Expenses)'
+                          : 'Expenses & Store Purchases'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {completeReportData.expenseTxs.length + completeReportData.purchases.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-rose-700">
+                        {formatETB(completeReportData.totalExpenses)}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 tabular-nums">
+                        Store Purchase Orders: {completeReportData.purchases.length} (
+                        {formatETB(completeReportData.purchasesTotal, false)})
+                      </td>
+                      <td className="py-2.5 px-4 text-right no-print">
+                        <button
+                          type="button"
+                          onClick={() => setInfoDomain('expenses')}
+                          className="text-amber-700 hover:underline font-bold cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {language === 'am'
+                          ? 'ባር፣ ኪችን፣ ስጋ ቤት እና ጀበና ቡና ቦኖዎች'
+                          : '4-Stream Bonos (Bar, Kitchen, Butchery, Jebena)'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {completeReportData.totalBonoCount}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-950">
+                        {formatETB(completeReportData.totalBonoValue)}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 tabular-nums">
+                        Bar {formatETB(completeReportData.barTotal, false)} · Kitchen{' '}
+                        {formatETB(completeReportData.kitchenTicketTotal, false)} · Butchery{' '}
+                        {formatETB(completeReportData.butcheryTotal, false)} · Jebena{' '}
+                        {formatETB(completeReportData.jebenaTotal, false)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right no-print">
+                        <button
+                          type="button"
+                          onClick={() => setInfoDomain('bonos')}
+                          className="text-amber-700 hover:underline font-bold cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {language === 'am'
+                          ? 'የስቶር ስቶክ እና እንቅስቃሴ (Store)'
+                          : 'Store Stock & Movements'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {completeReportData.movements.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-950">
+                        {formatETB(completeReportData.consumableStockValue)}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 tabular-nums">
+                        Period Stock-In {formatETB(completeReportData.stockInVal, false)} · Stock-Out{' '}
+                        {formatETB(completeReportData.stockOutVal, false)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right no-print">
+                        <button
+                          type="button"
+                          onClick={() => setInfoDomain('store')}
+                          className="text-amber-700 hover:underline font-bold cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {language === 'am'
+                          ? 'ባዶ ሳጥኖች እና ጠርሙሶች'
+                          : 'Empty Crates & Bottles'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {completeReportData.bottleEntries.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-amber-700">
+                        {completeReportData.openCrates} Crates · {completeReportData.openBottles}{' '}
+                        Bottles
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600">
+                        Open Customer & Beer Distributor Crates/Bottles
+                      </td>
+                      <td className="py-2.5 px-4 text-right no-print">
+                        <button
+                          type="button"
+                          onClick={() => setInfoDomain('crates')}
+                          className="text-amber-700 hover:underline font-bold cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {language === 'am' ? 'ቋሚ ንብረቶች መዝገብ' : 'Fixed Assets Register'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {completeReportData.fixedAssets.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-950">
+                        {formatETB(completeReportData.fixedAssetsValue)}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 tabular-nums">
+                        Under Repair: {completeReportData.fixedAssetsRepair}
+                      </td>
+                      <td className="py-2.5 px-4 text-right no-print">
+                        <button
+                          type="button"
+                          onClick={() => setInfoDomain('assets')}
+                          className="text-amber-700 hover:underline font-bold cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {language === 'am'
+                          ? 'ርክክብ፣ ዱቤ እና ፋይናንስ'
+                          : 'Credit, Handovers & Reconciliations'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {completeReportData.handovers.length +
+                          completeReportData.financeSubs.length +
+                          completeReportData.reconciliations.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-950">
+                        {formatETB(
+                          completeReportData.handovers.reduce((s, h) => s + h.netHandoverAmount, 0)
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 tabular-nums">
+                        {completeReportData.handovers.length} Cashier ·{' '}
+                        {completeReportData.reconciliations.length} Store ·{' '}
+                        {completeReportData.financeSubs.length} Finance
+                      </td>
+                      <td className="py-2.5 px-4 text-right no-print">
+                        <button
+                          type="button"
+                          onClick={() => setInfoDomain('credit_handovers')}
+                          className="text-amber-700 hover:underline font-bold cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {language === 'am' ? 'ደሞዝ እና የሰራተኞች ብድር' : 'Payroll & Staff Loans'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {completeReportData.payrolls.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-950">
+                        {formatETB(completeReportData.payrollNetTotal)}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 tabular-nums">
+                        Active Loans Remaining: {formatETB(completeReportData.activeLoanBalance)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right no-print">
+                        <button
+                          type="button"
+                          onClick={() => setInfoDomain('payroll_loans')}
+                          className="text-amber-700 hover:underline font-bold cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Detailed Tables per Selected Domain (or shown directly under All) */}
+          {(infoDomain === 'all' || infoDomain === 'income') && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am' ? 'የገቢ እና ሽያጭ ዝርዝር' : 'Income & Collected Sales'} (
+                  {completeReportData.incomeTxs.length})
+                </span>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `owner-income-${selectedPeriod}`,
+                      ['Date', 'Category', 'Description', 'Payment Method', 'Credit', 'Amount (ETB)'],
+                      completeReportData.incomeTxs.map((t) => [
+                        t.date,
+                        t.category,
+                        t.description,
+                        t.paymentMethod,
+                        t.isCredit ? (t.creditSettled ? 'Credit Settled' : 'Unsettled Credit') : 'Paid',
+                        t.amount,
+                      ])
+                    )
+                  }
+                />
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Category</th>
+                      <th className="py-2.5 px-4">Description</th>
+                      <th className="py-2.5 px-4">Payment</th>
+                      <th className="py-2.5 px-4 text-right">Amount (ETB)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {completeReportData.incomeTxs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-500">
+                          {language === 'am'
+                            ? 'በዚህ ጊዜ ውስጥ የተመዘገበ ገቢ የለም።'
+                            : 'No income transactions recorded for this period.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      completeReportData.incomeTxs.map((t) => (
+                        <tr key={t.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 tabular-nums">
+                            {formatDisplayDate(t.date, calendarMode, language)}
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold text-slate-800">{t.category}</td>
+                          <td className="py-2.5 px-4 text-slate-700">{t.description}</td>
+                          <td className="py-2.5 px-4 text-slate-600">
+                            {t.paymentMethod}
+                            {t.isCredit && !t.creditSettled ? ' (Credit Unpaid)' : ''}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-emerald-700">
+                            {formatETB(t.amount)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {(infoDomain === 'all' || infoDomain === 'expenses') && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am' ? 'ወጪዎች እና የስቶር ግዢዎች' : 'Expenses & Store Purchases'} (
+                  {completeReportData.expenseTxs.length} / {completeReportData.purchases.length} POs)
+                </span>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `owner-expenses-${selectedPeriod}`,
+                      ['Date', 'Category', 'Description', 'Method', 'Amount (ETB)'],
+                      completeReportData.expenseTxs.map((t) => [
+                        t.date,
+                        t.category,
+                        t.description,
+                        t.paymentMethod,
+                        t.amount,
+                      ])
+                    )
+                  }
+                />
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Category</th>
+                      <th className="py-2.5 px-4">Description</th>
+                      <th className="py-2.5 px-4">Payment</th>
+                      <th className="py-2.5 px-4 text-right">Amount (ETB)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {completeReportData.expenseTxs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-500">
+                          {language === 'am'
+                            ? 'በዚህ ጊዜ ውስጥ የተመዘገበ ወጪ የለም።'
+                            : 'No expense records found for this period.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      completeReportData.expenseTxs.map((t) => (
+                        <tr key={t.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 tabular-nums">
+                            {formatDisplayDate(t.date, calendarMode, language)}
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold text-slate-800">{t.category}</td>
+                          <td className="py-2.5 px-4 text-slate-700">{t.description}</td>
+                          <td className="py-2.5 px-4 text-slate-600">{t.paymentMethod}</td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-rose-700">
+                            {formatETB(t.amount)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {(infoDomain === 'all' || infoDomain === 'bonos') && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am'
+                    ? 'የባር፣ የኪችን፣ የስጋ ቤት እና የጀበና ቡና ቦኖዎች'
+                    : '4-Stream Bonos, Tickets & Voids'}{' '}
+                  ({completeReportData.periodBarSales.length + completeReportData.periodKitchenBonos.length})
+                </span>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `owner-bonos-${selectedPeriod}`,
+                      ['Date', 'Stream', 'Bono #', 'Item / Dish', 'Qty', 'Total (ETB)', 'Status', 'Void Reason'],
+                      [
+                        ...completeReportData.periodBarSales.map((b) => [
+                          b.date,
+                          'Bar Bono',
+                          b.bonoNumber ?? b.id,
+                          b.itemName,
+                          b.quantity,
+                          b.totalAmount,
+                          b.cashierStatus ?? 'Synced with Cashier',
+                          b.voidReason ?? '',
+                        ]),
+                        ...completeReportData.periodKitchenBonos.map((k) => [
+                          k.date,
+                          k.ticketType === 'butchery_bono'
+                            ? 'Butchery Bono'
+                            : k.ticketType === 'jebena_buna'
+                            ? 'Jebena Buna'
+                            : 'Kitchen Ticket',
+                          k.bonoNumber,
+                          k.dishName,
+                          k.quantity,
+                          k.totalAmount,
+                          k.cashierStatus,
+                          k.voidReason ?? '',
+                        ]),
+                      ]
+                    )
+                  }
+                />
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Stream</th>
+                      <th className="py-2.5 px-4">Bono #</th>
+                      <th className="py-2.5 px-4">Item / Dish</th>
+                      <th className="py-2.5 px-4 text-right">Qty</th>
+                      <th className="py-2.5 px-4 text-right">Total (ETB)</th>
+                      <th className="py-2.5 px-4">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {completeReportData.periodBarSales.length === 0 &&
+                    completeReportData.periodKitchenBonos.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-slate-500">
+                          {language === 'am'
+                            ? 'በዚህ ጊዜ ውስጥ የተመዘገበ ቦኖ የለም።'
+                            : 'No bonos or tickets recorded for this period.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      <>
+                        {completeReportData.periodBarSales.map((b) => (
+                          <tr key={b.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4 tabular-nums">
+                              {formatDisplayDate(b.date, calendarMode, language)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-700">Bar Bono</td>
+                            <td className="py-2.5 px-4 font-mono">{b.bonoNumber ?? b.id}</td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">
+                              {b.itemName}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                              {b.quantity}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                              {formatETB(b.totalAmount)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold">
+                              <span
+                                className={
+                                  b.voided || b.cashierStatus === 'Voided'
+                                    ? 'text-rose-700'
+                                    : b.cashierStatus === 'Pending Cashier'
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }
+                              >
+                                {b.cashierStatus ?? 'Synced with Cashier'}
+                                {b.voidReason ? ` (${b.voidReason})` : ''}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                        {completeReportData.periodKitchenBonos.map((k) => (
+                          <tr key={k.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4 tabular-nums">
+                              {formatDisplayDate(k.date, calendarMode, language)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-700">
+                              {k.ticketType === 'butchery_bono'
+                                ? 'Butchery Bono'
+                                : k.ticketType === 'jebena_buna'
+                                ? 'Jebena Buna'
+                                : 'Kitchen Ticket'}
+                            </td>
+                            <td className="py-2.5 px-4 font-mono">{k.bonoNumber}</td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">
+                              {k.dishName}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                              {k.quantity}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                              {formatETB(k.totalAmount)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold">
+                              <span
+                                className={
+                                  k.voided || k.cashierStatus === 'Voided'
+                                    ? 'text-rose-700'
+                                    : k.cashierStatus === 'Pending Cashier'
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }
+                              >
+                                {k.cashierStatus}
+                                {k.voidReason ? ` (${k.voidReason})` : ''}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {(infoDomain === 'all' || infoDomain === 'store') && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am' ? 'የስቶር እንቅስቃሴ (Stock Movements)' : 'Store Stock Movements'} (
+                  {completeReportData.movements.length})
+                </span>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `owner-store-movements-${selectedPeriod}`,
+                      ['Date', 'Type', 'Item', 'Qty', 'Unit', 'Total Value (ETB)', 'Dept / Supplier'],
+                      completeReportData.movements.map((m) => [
+                        m.date,
+                        m.type,
+                        m.itemName,
+                        m.quantity,
+                        m.unit,
+                        m.totalValue,
+                        m.department || m.supplierName || 'Main Store',
+                      ])
+                    )
+                  }
+                />
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Type</th>
+                      <th className="py-2.5 px-4">Item</th>
+                      <th className="py-2.5 px-4 text-right">Qty</th>
+                      <th className="py-2.5 px-4 text-right">Value (ETB)</th>
+                      <th className="py-2.5 px-4">Dept / Supplier</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {completeReportData.movements.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-slate-500">
+                          {language === 'am'
+                            ? 'በዚህ ጊዜ ውስጥ የስቶር እንቅስቃሴ የለም።'
+                            : 'No store movements recorded for this period.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      completeReportData.movements.map((m) => (
+                        <tr key={m.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 tabular-nums">
+                            {formatDisplayDate(m.date, calendarMode, language)}
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold">
+                            <span
+                              className={
+                                m.type === 'stock_in' ? 'text-emerald-700' : 'text-rose-700'
+                              }
+                            >
+                              {m.type === 'stock_in'
+                                ? 'Stock-In'
+                                : m.type === 'stock_out'
+                                ? 'Issued'
+                                : 'Wastage'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold text-slate-900">{m.itemName}</td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                            {m.quantity} {m.unit}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                            {formatETB(m.totalValue)}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-600">
+                            {m.department || m.supplierName || 'Main Store'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {(infoDomain === 'all' || infoDomain === 'crates') && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am'
+                    ? 'ባዶ ሳጥኖች እና ጠርሙሶች'
+                    : 'Empty Crates & Bottles Ledger'}{' '}
+                  ({completeReportData.bottleEntries.length})
+                </span>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `owner-empty-crates-${selectedPeriod}`,
+                      ['Date', 'Side', 'Party', 'Item', 'Returned', 'Total', 'Unit', 'Status'],
+                      completeReportData.bottleEntries.map((b) => [
+                        b.date,
+                        b.partyType,
+                        b.partyName,
+                        b.itemName,
+                        b.returnedQty ?? 0,
+                        b.quantity,
+                        b.unit,
+                        b.returnStatus ?? 'Pending',
+                      ])
+                    )
+                  }
+                />
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Side & Party</th>
+                      <th className="py-2.5 px-4">Item</th>
+                      <th className="py-2.5 px-4 text-right">Returned / Total</th>
+                      <th className="py-2.5 px-4">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {completeReportData.bottleEntries.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-500">
+                          {language === 'am'
+                            ? 'በዚህ ጊዜ ውስጥ የባዶ ሳጥን/ጠርሙስ መዝገብ የለም።'
+                            : 'No empty crate or bottle entries recorded for this period.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      completeReportData.bottleEntries.map((b) => (
+                        <tr key={b.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 tabular-nums">
+                            {formatDisplayDate(b.date, calendarMode, language)}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <span className="font-bold text-slate-900">{b.partyName}</span>{' '}
+                            <span className="text-slate-500">({b.partyType})</span>
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold text-slate-800">{b.itemName}</td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                            {b.returnedQty ?? 0}/{b.quantity} {b.unit}
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold text-slate-700">
+                            {b.returnStatus ?? 'Pending'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {(infoDomain === 'all' || infoDomain === 'assets') && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am'
+                    ? 'የሆቴሉ ቋሚ ንብረቶች መዝገብ (Fixed Assets Register)'
+                    : 'Fixed Assets Register'}{' '}
+                  ({completeReportData.fixedAssets.length})
+                </span>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `owner-fixed-assets-${todayISO}`,
+                      ['Code', 'Asset Name', 'Category', 'Location', 'Qty', 'Lifespan', 'Status', 'Total Value (ETB)'],
+                      completeReportData.fixedAssets.map((a) => [
+                        a.sku,
+                        a.name,
+                        a.subCategory ?? 'Fixed Asset',
+                        a.brandOrLocation ?? 'Main Store',
+                        a.quantity,
+                        a.lifespan ?? '-',
+                        a.assetStatus ?? 'Active',
+                        a.quantity * a.wacCost,
+                      ])
+                    )
+                  }
+                />
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Code</th>
+                      <th className="py-2.5 px-4">Asset</th>
+                      <th className="py-2.5 px-4">Location</th>
+                      <th className="py-2.5 px-4 text-right">Qty</th>
+                      <th className="py-2.5 px-4">Status</th>
+                      <th className="py-2.5 px-4 text-right">Total Value (ETB)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {completeReportData.fixedAssets.map((a) => (
+                      <tr key={a.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4 font-mono text-slate-500">{a.sku}</td>
+                        <td className="py-2.5 px-4 font-semibold text-slate-900">
+                          {language === 'am' ? a.amharicName || a.name : a.name}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-700">
+                          {a.brandOrLocation ?? 'Main Store'}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                          {a.quantity} {a.unit}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold">
+                          <span
+                            className={
+                              (a.assetStatus ?? 'Active') === 'Under Repair'
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                            }
+                          >
+                            {a.assetStatus ?? 'Active'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                          {formatETB(a.quantity * a.wacCost)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {(infoDomain === 'all' || infoDomain === 'credit_handovers') && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am'
+                    ? 'የካሸር፣ የስቶር እና የፋይናንስ ርክክቦች'
+                    : 'Cashier Handovers, Store Reconciliations & Finance Submissions'}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Workflow</th>
+                      <th className="py-2.5 px-4">Submitted By</th>
+                      <th className="py-2.5 px-4 text-right">Amount (ETB)</th>
+                      <th className="py-2.5 px-4">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {completeReportData.handovers.length === 0 &&
+                    completeReportData.reconciliations.length === 0 &&
+                    completeReportData.financeSubs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-500">
+                          {language === 'am'
+                            ? 'በዚህ ጊዜ ውስጥ የተመዘገበ ርክክብ የለም።'
+                            : 'No handovers or reconciliations recorded for this period.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      <>
+                        {completeReportData.handovers.map((h) => (
+                          <tr key={h.id}>
+                            <td className="py-2.5 px-4 tabular-nums">
+                              {formatDisplayDate(h.date, calendarMode, language)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">
+                              Cashier → Finance Handover
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-700">{h.cashierName}</td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                              {formatETB(h.netHandoverAmount)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-emerald-700">
+                              {h.status}
+                            </td>
+                          </tr>
+                        ))}
+                        {completeReportData.reconciliations.map((r) => (
+                          <tr key={r.id}>
+                            <td className="py-2.5 px-4 tabular-nums">
+                              {formatDisplayDate(r.date, calendarMode, language)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">
+                              Store → Owner Reconciliation
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-700">{r.submittedBy}</td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                              {formatETB(r.remainingStoreValue)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-amber-700">
+                              {r.status}
+                            </td>
+                          </tr>
+                        ))}
+                        {completeReportData.financeSubs.map((f) => (
+                          <tr key={f.id}>
+                            <td className="py-2.5 px-4 tabular-nums">
+                              {formatDisplayDate(f.date, calendarMode, language)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">
+                              Finance → Owner Summary
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-700">{f.submittedBy}</td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                              {formatETB(f.netBalance)}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-800">
+                              {f.status}
+                            </td>
+                          </tr>
+                        ))}
+                      </>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {(infoDomain === 'all' || infoDomain === 'payroll_loans') && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-950">
+                  {language === 'am' ? 'ደሞዝ እና የሰራተኞች ብድር' : 'Payroll Runs & Staff Loans'}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Period / Employee</th>
+                      <th className="py-2.5 px-4">Type</th>
+                      <th className="py-2.5 px-4 text-right">Gross / Principal</th>
+                      <th className="py-2.5 px-4 text-right">Net / Remaining</th>
+                      <th className="py-2.5 px-4">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {completeReportData.payrolls.map((run) => (
+                      <tr key={run.id}>
+                        <td className="py-2.5 px-4 font-bold text-slate-900">
+                          {run.monthLabel} ({run.lines.length} Staff)
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-600">Payroll Run</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                          {formatETB(run.totalGross)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-emerald-700">
+                          {formatETB(run.totalNetPay)}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold">
+                          {run.approvalStatus ?? 'Pending Owner Approval'}
+                        </td>
+                      </tr>
+                    ))}
+                    {db.loans.map((loan) => (
+                      <tr key={loan.id}>
+                        <td className="py-2.5 px-4 font-semibold text-slate-900">
+                          {loan.employeeName}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-600">{loan.type}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                          {formatETB(loan.principalAmount)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-amber-700">
+                          {formatETB(loan.remainingBalance)}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold">{loan.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* On-Demand Store Stock Monitoring Modal */}
+      {showStockMonitor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Boxes className="w-5 h-5 text-amber-400" />
+                <h2 className="text-base font-bold">
+                  {language === 'am'
+                    ? 'የስቶር ስቶክ ገቢ፣ ወጪ እና ቀሪ (Store Stock Monitor)'
+                    : 'Store Stock Monitoring (Stock-In · Stock-Out · Remaining)'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStockMonitor(false)}
+                className="p-1.5 text-slate-300 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={stockSearch}
+                  onChange={(e) => setStockSearch(e.target.value)}
+                  placeholder={language === 'am' ? 'እቃ ፈልግ...' : 'Search item...'}
+                  className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <TableExportBar
+                onExportCsv={() =>
+                  exportToCSV(
+                    `store-stock-monitor-${todayISO}`,
+                    ['Item', 'Unit', 'Stock-In', 'Stock-Out', 'Main Store Bal', 'Value (ETB)'],
+                    stockMonitorRows.map((r) => [
+                      r.name,
+                      r.unit,
+                      r.totalIn,
+                      r.totalOut,
+                      r.quantity,
+                      r.quantity * r.wacCost,
+                    ])
+                  )
+                }
+              />
+            </div>
+
+            <div className="overflow-y-auto flex-1">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 text-[11px] font-semibold text-slate-600 uppercase">
+                  <tr>
+                    <th className="py-2.5 px-4">Item</th>
+                    <th className="py-2.5 px-4 text-right">Stock-In</th>
+                    <th className="py-2.5 px-4 text-right">Stock-Out</th>
+                    <th className="py-2.5 px-4 text-right">Main Store Bal</th>
+                    <th className="py-2.5 px-4 text-right">Value (ETB)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {stockMonitorRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-semibold text-slate-900">
+                        {language === 'am' ? row.amharicName || row.name : row.name}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700">
+                        +{row.totalIn} {row.unit}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-rose-700">
+                        -{row.totalOut} {row.unit}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-950">
+                        {row.quantity} {row.unit}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                        {formatETB(row.quantity * row.wacCost)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
