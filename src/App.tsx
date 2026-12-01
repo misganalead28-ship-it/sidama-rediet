@@ -9,6 +9,7 @@ import { FinanceModule } from './components/finance/FinanceModule';
 import { KitchenModule } from './components/kitchen/KitchenModule';
 import { AppShell } from './components/layout/AppShell';
 import { PublicQrMenu } from './components/menu/PublicQrMenu';
+import { PwaInstallPrompt } from './components/common/PwaInstallPrompt';
 import { OwnerManagerModule } from './components/owner/OwnerManagerModule';
 import { StoreModule } from './components/store/StoreModule';
 import { HotelProvider, useHotel } from './context/HotelContext';
@@ -140,6 +141,7 @@ export default function App() {
       <HotelProvider>
         <AuthenticatedApp />
       </HotelProvider>
+      <PwaInstallPrompt />
     </ErrorBoundary>
   );
 }
