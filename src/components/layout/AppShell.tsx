@@ -35,6 +35,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
     isAdminAccount,
     isTerminalRoleLocked,
     signOutUser,
+    changePassword,
+    isPasswordSession,
     t,
     language,
     setLanguage,
@@ -54,6 +56,12 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
   const [selectedStaffId, setSelectedStaffId] = useState<string>(activeUser.id);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
+  const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+  const [passwordBusy, setPasswordBusy] = useState(false);
 
   const openStaffSignInModal = () => {
     setSelectedStaffId(db.users.find((u) => u.active)?.id ?? activeUser.id);
@@ -125,6 +133,30 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
     .map((p) => p[0])
     .join('')
     .toUpperCase();
+
+  const submitPasswordChange = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setPasswordMessage(null);
+    if (newPassword.length < 8) {
+      setPasswordMessage(language === 'am' ? 'የይለፍ ቃሉ ቢያንስ 8 ቁምፊ መሆን አለበት።' : 'Password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordMessage(language === 'am' ? 'አዲሱ የይለፍ ቃል አይዛመድም።' : 'New passwords do not match.');
+      return;
+    }
+    setPasswordBusy(true);
+    const result = await changePassword(currentPassword, newPassword);
+    setPasswordBusy(false);
+    if (!result.ok) {
+      setPasswordMessage(result.error || (language === 'am' ? 'የይለፍ ቃል መቀየር አልተቻለም።' : 'Could not change password.'));
+      return;
+    }
+    setPasswordMessage(language === 'am' ? 'የይለፍ ቃል ተቀይሯል።' : 'Password changed successfully.');
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+  };
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-slate-950 text-slate-100">
@@ -210,6 +242,16 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             <LogOut className="w-4 h-4" />
           </button>
         </div>
+
+        {isPasswordSession && !isTerminalRoleLocked && (
+          <button
+            type="button"
+            onClick={() => { setPasswordDialogOpen(true); setPasswordMessage(null); }}
+            className="w-full px-2.5 py-2 text-xs font-medium text-slate-200 bg-slate-800 border border-slate-700 hover:bg-slate-700 rounded-lg transition-colors"
+          >
+            {language === 'am' ? 'የይለፍ ቃል ቀይር' : 'Change password'}
+          </button>
+        )}
 
         {(activeUser.username || firebaseUser?.email) && (
           <div className="text-[11px] text-slate-400 truncate font-mono">
@@ -368,6 +410,27 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
           {children}
         </main>
       </div>
+
+      {passwordDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
+          <section role="dialog" aria-modal="true" aria-labelledby="change-password-title" className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="change-password-title" className="text-lg font-bold text-slate-950">{language === 'am' ? 'የይለፍ ቃል ቀይር' : 'Change your password'}</h2>
+                <p className="text-sm text-slate-600">{language === 'am' ? 'የአሁኑን የይለፍ ቃል ያረጋግጡ።' : 'Confirm your current password to continue.'}</p>
+              </div>
+              <button type="button" aria-label={language === 'am' ? 'ዝጋ' : 'Close'} onClick={() => setPasswordDialogOpen(false)} className="p-1 text-slate-500 hover:text-slate-900 rounded"><X className="w-5 h-5" /></button>
+            </div>
+            {passwordMessage && <p role="status" className="text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3">{passwordMessage}</p>}
+            <form onSubmit={submitPasswordChange} className="space-y-3">
+              <label className="block text-sm font-medium text-slate-700">{language === 'am' ? 'የአሁኑ የይለፍ ቃል' : 'Current password'}<input required type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" /></label>
+              <label className="block text-sm font-medium text-slate-700">{language === 'am' ? 'አዲስ የይለፍ ቃል (8+)' : 'New password (8+ characters)'}<input required minLength={8} maxLength={128} type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" /></label>
+              <label className="block text-sm font-medium text-slate-700">{language === 'am' ? 'አዲሱን ደግመው ያስገቡ' : 'Confirm new password'}<input required minLength={8} maxLength={128} type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" /></label>
+              <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={() => setPasswordDialogOpen(false)} className="px-4 py-2 text-sm text-slate-700 border border-slate-300 rounded-lg">{t.common.cancel}</button><button disabled={passwordBusy} type="submit" className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg">{passwordBusy ? (language === 'am' ? 'በመቀየር ላይ...' : 'Updating...') : (language === 'am' ? 'ቀይር' : 'Update password')}</button></div>
+            </form>
+          </section>
+        </div>
+      )}
 
       {/* Staff Role PIN Sign-In / Admin Unlock Modal */}
       {roleLoginModal && (

@@ -60,6 +60,7 @@ export const AuditModule: React.FC = () => {
     language,
     calendarMode,
     permissions,
+    activeUser,
     addSystemUser,
     updateSystemUser,
     updateUserRole,
@@ -358,7 +359,7 @@ export const AuditModule: React.FC = () => {
     setUPhone('');
     setURole('cashier');
     setUPin(String(1001 + db.users.length));
-    setUActive(true);
+    setUActive(false);
     setUserFormError(null);
     setShowUserModal(true);
   };
@@ -1361,7 +1362,7 @@ export const AuditModule: React.FC = () => {
                             : 'bg-slate-100 text-slate-600 border-slate-300'
                         }`}
                       >
-                        {u.active ? 'Active' : 'Disabled'}
+                        {u.active ? 'Approved' : 'Pending approval · Approve'}
                       </button>
                     </td>
                     <td className="py-2.5 px-4 text-right">
@@ -1554,7 +1555,9 @@ export const AuditModule: React.FC = () => {
                   required={!editingUserId}
                   value={uPassword}
                   onChange={(e) => setUPassword(e.target.value)}
-                  placeholder={editingUserId ? 'New Password (optional)' : 'Password (min 4)'}
+                  minLength={8}
+                  maxLength={128}
+                  placeholder={editingUserId ? 'Reset password (8+ characters, optional)' : 'Password (8+ characters)'}
                   className="px-3 py-2 border border-slate-300 rounded-lg"
                 />
               </div>
@@ -1597,8 +1600,8 @@ export const AuditModule: React.FC = () => {
                   onChange={(e) => setURole(e.target.value as UserRole)}
                   className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
-                  <option value="owner">{t.roles.owner}</option>
-                  <option value="itadmin">{t.roles.itadmin}</option>
+                  {activeUser.role === 'owner' && <option value="owner">{t.roles.owner}</option>}
+                  {activeUser.role === 'owner' && <option value="itadmin">{t.roles.itadmin}</option>}
                   <option value="manager">{t.roles.manager}</option>
                   <option value="finance">{t.roles.finance}</option>
                   <option value="storekeeper">{t.roles.storekeeper}</option>
@@ -1624,7 +1627,7 @@ export const AuditModule: React.FC = () => {
                   onChange={(e) => setUActive(e.target.checked)}
                   className="rounded border-slate-300 text-slate-900 focus:ring-amber-500"
                 />
-                <span>Active Account</span>
+                  <span>{uActive ? 'Approved / active account' : 'Pending approval'}</span>
               </label>
               <div className="flex justify-end gap-2 pt-2">
                 <button
