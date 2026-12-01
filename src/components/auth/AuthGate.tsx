@@ -52,7 +52,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onSetupAdmin,
   onOpenPublicMenu,
 }) => {
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState('misganalead28@gmail.com');
   const [password, setPassword] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -60,7 +60,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   // First-run Admin Setup state
   const [setupUsername, setSetupUsername] = useState('admin');
-  const [setupFullName, setSetupFullName] = useState('Kidist Zenebe');
+  const [setupFullName, setSetupFullName] = useState('System Administrator');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
   const [createStarterStaff, setCreateStarterStaff] = useState(true);
@@ -135,7 +135,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setSigningIn(true);
     const res = await onSetupAdmin({
       username: setupUsername.trim().toLowerCase(),
-      name: setupFullName.trim() || 'Kidist Zenebe',
+      name: setupFullName.trim() || 'System Administrator',
       password: setupPassword,
       createStarterStaff,
       staffPassword: createStarterStaff ? staffPassword.trim() : undefined,
