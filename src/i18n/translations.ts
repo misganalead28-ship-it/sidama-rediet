@@ -69,7 +69,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       audit: 'Audit (ኦዲት)',
     },
     roles: {
-      owner: 'Owner / Admin',
+      owner: 'Owner',
       manager: 'Manager',
       finance: 'Finance',
       storekeeper: 'Storekeeper (ስቶር ኪፐር)',
@@ -77,7 +77,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       cashier: 'Cashier (ካሸር)',
       waiter: 'Service Staff',
       kitchen: 'Kitchen Staff (ኪችን)',
-      itadmin: 'IT Admin',
+      itadmin: 'System Admin',
     },
     calendar: {
       dual: 'Dual (GC + EC)',
@@ -131,7 +131,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       audit: 'ኦዲት (Audit)',
     },
     roles: {
-      owner: 'ባለቤት / አድሚን',
+      owner: 'ባለቤት',
       manager: 'ማኔጀር',
       finance: 'ፋይናንስ',
       storekeeper: 'ስቶር ኪፐር',
@@ -139,7 +139,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       cashier: 'ካሸር',
       waiter: 'አስተናጋጅ',
       kitchen: 'ኪችን',
-      itadmin: 'IT አድሚን',
+      itadmin: 'ሲስተም አድሚን',
     },
     calendar: {
       dual: 'ሁለቱም (ፈረንጅ + ኢትዮ)',

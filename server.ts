@@ -200,6 +200,10 @@ function isAdminOrManager(role: ServerRole): boolean {
   return role === 'owner' || role === 'manager' || role === 'itadmin';
 }
 
+function isSystemAdmin(role: ServerRole): boolean {
+  return role === 'owner' || role === 'itadmin';
+}
+
 function normalizeUsername(raw: unknown): string {
   return String(raw ?? '')
     .trim()
@@ -738,9 +742,32 @@ async function createApp() {
     });
   });
 
+  app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    const newPassword = String(req.body?.newPassword ?? '');
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be 8 to 128 characters.' });
+      return;
+    }
+    const store = loadAuthStore();
+    const idx = store.users.findIndex((u) => u.id === req.authSession?.userId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const user = store.users[idx];
+    if (!verifyPassword(currentPassword, user.passwordHash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    store.users[idx] = { ...user, passwordHash: hashPassword(newPassword), updatedAt: new Date().toISOString() };
+    saveAuthStore(store);
+    res.json({ ok: true });
+  });
+
   app.get('/api/auth/users', requireAuth, (req: AuthedRequest, res) => {
-    if (!req.authSession || !isAdminOrManager(req.authSession.role)) {
-      res.status(403).json({ error: 'Only Admin or Manager can list credentials.' });
+    if (!req.authSession || !isSystemAdmin(req.authSession.role)) {
+      res.status(403).json({ error: 'Only Owner or System Admin can list credentials.' });
       return;
     }
     const store = loadAuthStore();
@@ -748,8 +775,8 @@ async function createApp() {
   });
 
   app.post('/api/auth/users', requireAuth, (req: AuthedRequest, res) => {
-    if (!req.authSession || !isAdminOrManager(req.authSession.role)) {
-      res.status(403).json({ error: 'Only Admin or Manager can create user credentials.' });
+    if (!req.authSession || !isSystemAdmin(req.authSession.role)) {
+      res.status(403).json({ error: 'Only Owner or System Admin can create user credentials.' });
       return;
     }
 
@@ -760,14 +787,18 @@ async function createApp() {
     const email = String(req.body?.email ?? `${username}@sidamarediethotel.et`).trim().toLowerCase();
     const phone = String(req.body?.phone ?? '+251 916 000 000').trim();
     const role = String(req.body?.role ?? 'waiter') as ServerRole;
-    const active = req.body?.active !== false;
+    const active = req.body?.active === true;
+    if (req.authSession.role !== 'owner' && (role === 'owner' || role === 'itadmin')) {
+      res.status(403).json({ error: 'Only the Owner can create Owner or System Admin accounts.' });
+      return;
+    }
 
     if (!username || username.length < 2) {
       res.status(400).json({ error: 'Username must be at least 2 characters (letters/numbers).' });
       return;
     }
-    if (password.length < 4 || password.length > 128) {
-      res.status(400).json({ error: 'Password must be between 4 and 128 characters.' });
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
       return;
     }
     if (!name) {
@@ -806,8 +837,8 @@ async function createApp() {
   });
 
   app.patch('/api/auth/users/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (!req.authSession || !isAdminOrManager(req.authSession.role)) {
-      res.status(403).json({ error: 'Only Admin or Manager can update user credentials.' });
+    if (!req.authSession || !isSystemAdmin(req.authSession.role)) {
+      res.status(403).json({ error: 'Only Owner or System Admin can update user credentials.' });
       return;
     }
 
@@ -820,6 +851,10 @@ async function createApp() {
     }
 
     const current = store.users[idx];
+    if (req.authSession.role === 'itadmin' && current.role === 'owner') {
+      res.status(403).json({ error: 'System Admin cannot modify the Owner account.' });
+      return;
+    }
     const nextUsername =
       req.body?.username !== undefined ? normalizeUsername(req.body.username) : current.username;
     if (!nextUsername || nextUsername.length < 2) {
@@ -833,14 +868,18 @@ async function createApp() {
 
     let nextHash = current.passwordHash;
     if (typeof req.body?.password === 'string' && req.body.password.length > 0) {
-      if (req.body.password.length < 4 || req.body.password.length > 128) {
-        res.status(400).json({ error: 'New password must be 4 to 128 characters.' });
+      if (req.body.password.length < 8 || req.body.password.length > 128) {
+        res.status(400).json({ error: 'New password must be 8 to 128 characters.' });
         return;
       }
       nextHash = hashPassword(req.body.password);
     }
 
     const nextRole = req.body?.role ? (String(req.body.role) as ServerRole) : current.role;
+    if (req.authSession.role === 'itadmin' && (nextRole === 'owner' || nextRole === 'itadmin')) {
+      res.status(403).json({ error: 'Only the Owner can assign Owner or System Admin roles.' });
+      return;
+    }
     if (!VALID_ROLES.has(nextRole)) {
       res.status(400).json({ error: 'Invalid role.' });
       return;

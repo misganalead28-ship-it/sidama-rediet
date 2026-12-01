@@ -208,31 +208,31 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canVoidOrDiscountWithoutApproval: true,
   },
   itadmin: {
-    modules: ['dashboard', 'owner_manager', 'cashier', 'store', 'bar', 'kitchen', 'finance', 'audit'],
+    modules: ['dashboard', 'audit'],
     canManageUsers: true,
-    canCleanTestData: true,
-    canApproveExpenses: true,
-    canApproveOwnerRequests: true,
-    canDeleteFinancial: true,
-    canRunPayroll: true,
-    canManageInventory: true,
-    canRequestStock: true,
-    canLogWastage: true,
-    canRecordSales: true,
+    canCleanTestData: false,
+    canApproveExpenses: false,
+    canApproveOwnerRequests: false,
+    canDeleteFinancial: false,
+    canRunPayroll: false,
+    canManageInventory: false,
+    canRequestStock: false,
+    canLogWastage: false,
+    canRecordSales: false,
     canRecordBarSalesOnly: false,
-    canRecordFullExpenses: true,
-    canRecordPettyCash: true,
-    canViewFullPL: true,
-    canTakeOrders: true,
-    canProcessPosPayment: true,
-    canManageMenu: true,
-    canUpdateKdsKitchen: true,
-    canUpdateKdsBar: true,
-    canVoidOrDiscountWithoutApproval: true,
+    canRecordFullExpenses: false,
+    canRecordPettyCash: false,
+    canViewFullPL: false,
+    canTakeOrders: false,
+    canProcessPosPayment: false,
+    canManageMenu: false,
+    canUpdateKdsKitchen: false,
+    canUpdateKdsBar: false,
+    canVoidOrDiscountWithoutApproval: false,
   },
   manager: {
     modules: ['dashboard', 'owner_manager', 'cashier', 'store', 'bar', 'kitchen', 'finance', 'audit'],
-    canManageUsers: true,
+    canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: true,
     canApproveOwnerRequests: true,
@@ -424,6 +424,7 @@ interface HotelContextValue {
   authError: string | null;
   retryWorkspaceConnection: () => void;
   loginWithPassword: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   signInWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
   setupAdminPassword: (payload: {
     username: string;
@@ -1085,6 +1086,21 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setPrefs((p) => ({ ...p, activeUserId: u.id }));
       await hydratePasswordWorkspace(data.token, mappedUser);
       return { ok: true };
+    } catch {
+      return { ok: false, error: 'Unable to reach authentication server.' };
+    }
+  };
+
+  const changePassword: HotelContextValue['changePassword'] = async (currentPassword, newPassword) => {
+    if (!authToken) return { ok: false, error: 'Please sign in again before changing your password.' };
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json();
+      return res.ok ? { ok: true } : { ok: false, error: data.error || 'Unable to change password.' };
     } catch {
       return { ok: false, error: 'Unable to reach authentication server.' };
     }
@@ -6300,8 +6316,9 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ),
         authError,
         retryWorkspaceConnection,
-        loginWithPassword,
-        signInWithGoogle,
+  loginWithPassword,
+  changePassword,
+  signInWithGoogle,
         setupAdminPassword,
         verifyManagerOverride,
         isAdminUser,
