@@ -1,11 +1,12 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { doc, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { createSeedDatabase } from '../data/seedData';
 import {
   auth,
   db as firestoreDb,
   handleFirestoreError,
+  googleProvider,
   isBootstrappedAdminEmail,
   OperationType,
 } from '../firebase';
@@ -423,6 +424,7 @@ interface HotelContextValue {
   authError: string | null;
   retryWorkspaceConnection: () => void;
   loginWithPassword: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  signInWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
   setupAdminPassword: (payload: {
     username: string;
     password: string;
@@ -1085,6 +1087,27 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: true };
     } catch {
       return { ok: false, error: 'Unable to reach authentication server.' };
+    }
+  };
+
+  const signInWithGoogle: HotelContextValue['signInWithGoogle'] = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      return { ok: true };
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error
+        ? String(error.code)
+        : '';
+      const messages: Record<string, string> = {
+        'auth/popup-closed-by-user': 'Google sign-in was cancelled.',
+        'auth/popup-blocked': 'Allow pop-ups for this site, then try Google sign-in again.',
+        'auth/operation-not-allowed': 'Google sign-in is not enabled for this Firebase project.',
+        'auth/unauthorized-domain': 'This domain is not authorized for Google sign-in in Firebase.',
+      };
+      return {
+        ok: false,
+        error: messages[code] || 'Unable to sign in with Google. Please try again.',
+      };
     }
   };
 
@@ -6278,6 +6301,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         authError,
         retryWorkspaceConnection,
         loginWithPassword,
+        signInWithGoogle,
         setupAdminPassword,
         verifyManagerOverride,
         isAdminUser,

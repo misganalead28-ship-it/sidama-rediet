@@ -58,6 +58,7 @@ const AuthenticatedApp: React.FC = () => {
     authError,
     retryWorkspaceConnection,
     loginWithPassword,
+    signInWithGoogle,
     setupAdminPassword,
     signOutUser,
     language,
@@ -122,6 +123,7 @@ const AuthenticatedApp: React.FC = () => {
         onSignOut={hasSession ? signOutUser : undefined}
         needsAdminSetup={needsAdminSetup}
         onPasswordLogin={loginWithPassword}
+        onGoogleSignIn={signInWithGoogle}
         onSetupAdmin={setupAdminPassword}
         onOpenPublicMenu={openPublicMenu}
       />
