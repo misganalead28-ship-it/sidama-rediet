@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp } from 'firebase/app';
 import { Analytics, getAnalytics, isSupported } from 'firebase/analytics';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
@@ -12,12 +12,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const effectiveFirebaseConfig = {
-  ...firebaseConfig,
-  measurementId: firebaseConfig.measurementId || 'G-XD20RPXLGR',
-};
-
-const app = initializeApp(effectiveFirebaseConfig);
+const app = initializeApp(firebaseConfig);
 
 function createPersistentFirestore(): Firestore {
   try {
@@ -42,7 +37,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export let analytics: Analytics | null = null;
 
-if (typeof window !== 'undefined' && effectiveFirebaseConfig.measurementId) {
+if (typeof window !== 'undefined' && firebaseConfig.measurementId) {
   isSupported()
     .then((supported) => {
       if (supported) {

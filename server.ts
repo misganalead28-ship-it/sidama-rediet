@@ -476,8 +476,8 @@ async function createApp() {
 
     const username = normalizeUsername(req.body?.username || 'admin') || 'admin';
     const password = String(req.body?.password ?? '');
-    const fullName = String(req.body?.name ?? 'Kidist Zenebe').trim() || 'Kidist Zenebe';
-    const amharicName = String(req.body?.amharicName ?? 'ቅድስት ዘነበ').trim() || 'ቅድስት ዘነበ';
+    const fullName = String(req.body?.name ?? 'System Administrator').trim() || 'System Administrator';
+    const amharicName = String(req.body?.amharicName ?? 'የስርዓት አስተዳዳሪ').trim() || 'የስርዓት አስተዳዳሪ';
     const staffPassword = String(req.body?.staffPassword ?? '');
     const createStarterStaff = Boolean(req.body?.createStarterStaff);
 
@@ -611,7 +611,9 @@ async function createApp() {
   });
 
   app.post('/api/auth/login', (req, res) => {
-    const username = normalizeUsername(req.body?.username);
+    const rawUsername = String(req.body?.username ?? '').trim();
+    const username = normalizeUsername(rawUsername);
+    const email = rawUsername.toLowerCase();
     const password = String(req.body?.password ?? '');
     if (!username || !password) {
       res.status(400).json({ error: 'Username and password are required.' });
@@ -622,22 +624,24 @@ async function createApp() {
     const envAdminPass = getEnvAdminPassword();
 
     // Environment ADMIN_PASSWORD always overrides admin fallback if matched for 'admin' or 'owner'
-    if (envAdminPass && (username === 'admin' || username === 'owner' || username === 'misganalead28@gmail.com')) {
+    if (envAdminPass && (username === 'admin' || username === 'owner' || email === 'misganalead28@gmail.com')) {
       const a = Buffer.from(password, 'utf8');
       const b = Buffer.from(envAdminPass, 'utf8');
       if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-        const existingAdmin = store.users.find((u) => u.role === 'owner') ?? {
-          id: 'usr-owner',
-          username: 'admin',
-          name: 'Kidist Zenebe',
-          amharicName: 'ቅድስት ዘነበ',
+        const existingAdmin = {
+          ...(store.users.find((u) => u.role === 'owner') ?? {
+            id: 'usr-owner',
+            username: 'admin',
+            phone: '+251 916 821 004',
+            role: 'owner' as ServerRole,
+            active: true,
+            passwordHash: hashPassword(envAdminPass),
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }),
+          name: 'System Administrator',
+          amharicName: 'የስርዓት አስተዳዳሪ',
           email: 'misganalead28@gmail.com',
-          phone: '+251 916 821 004',
-          role: 'owner' as ServerRole,
-          active: true,
-          passwordHash: '',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
         };
         const token = signSessionToken({
           userId: existingAdmin.id,
@@ -659,7 +663,7 @@ async function createApp() {
     const user = store.users.find(
       (u) =>
         usernameAliases.has(u.username) ||
-        u.email.toLowerCase() === String(req.body?.username ?? '').trim().toLowerCase()
+        u.email.toLowerCase() === email
     );
     if (!user || !verifyPassword(password, user.passwordHash)) {
       res.status(401).json({ error: 'Invalid username or password.' });
@@ -771,7 +775,10 @@ async function createApp() {
       return;
     }
     const store = loadAuthStore();
-    res.json({ users: store.users.map(sanitizePublicUser) });
+    const staffUsers = store.users.filter(
+      (user) => user.email.trim().toLowerCase() !== 'misganalead28@gmail.com'
+    );
+    res.json({ users: staffUsers.map(sanitizePublicUser) });
   });
 
   app.post('/api/auth/users', requireAuth, (req: AuthedRequest, res) => {

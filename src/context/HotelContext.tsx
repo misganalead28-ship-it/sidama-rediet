@@ -1217,19 +1217,21 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         buildScopedQuery('system_users', workspaceOwnerUid),
         (snap) => {
           const rows = snap.docs
-            .map((d) => {
+            .flatMap((d) => {
               const data = d.data();
-              return {
+              const email = String(data.email ?? '');
+              if (normalizeEmail(email) === 'misganalead28@gmail.com') return [];
+              return [{
                 id: String(data.id ?? d.id),
                 username: data.username ? String(data.username) : undefined,
                 name: String(data.name ?? ''),
                 amharicName: String(data.amharicName ?? ''),
-                email: String(data.email ?? ''),
+                email,
                 role: (data.role as UserRole) ?? 'cashier',
                 phone: String(data.phone ?? ''),
                 pinCode: data.pinCode ? String(data.pinCode) : undefined,
                 active: Boolean(data.active ?? true),
-              } satisfies SystemUser;
+              } satisfies SystemUser];
             })
             .sort((a, b) => a.id.localeCompare(b.id));
           if (rows.length > 0) {
