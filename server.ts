@@ -615,6 +615,12 @@ async function createApp() {
     const username = normalizeUsername(rawUsername);
     const email = rawUsername.toLowerCase();
     const password = String(req.body?.password ?? '');
+    const requestedRole = String(req.body?.role ?? '').trim().toLowerCase() as ServerRole;
+    const hotelLogin = username === 'hotel';
+    if (hotelLogin && !VALID_ROLES.has(requestedRole)) {
+      res.status(400).json({ error: 'Select a valid staff role for Hotel sign-in.' });
+      return;
+    }
     if (!username || !password) {
       res.status(400).json({ error: 'Username and password are required.' });
       return;
@@ -624,7 +630,11 @@ async function createApp() {
     const envAdminPass = getEnvAdminPassword();
 
     // Environment ADMIN_PASSWORD always overrides admin fallback if matched for 'admin' or 'owner'
-    if (envAdminPass && (username === 'admin' || username === 'owner' || email === 'misganalead28@gmail.com')) {
+    if (
+      envAdminPass &&
+      (username === 'admin' || username === 'owner' || email === 'misganalead28@gmail.com' ||
+        (hotelLogin && requestedRole === 'owner'))
+    ) {
       const a = Buffer.from(password, 'utf8');
       const b = Buffer.from(envAdminPass, 'utf8');
       if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
@@ -660,13 +670,17 @@ async function createApp() {
     if (username === 'store') usernameAliases.add('storekeeper');
     if (username === 'storekeeper') usernameAliases.add('store');
 
-    const user = store.users.find(
-      (u) =>
-        usernameAliases.has(u.username) ||
-        u.email.toLowerCase() === email
-    );
-    if (!user || !verifyPassword(password, user.passwordHash)) {
-      res.status(401).json({ error: 'Invalid username or password.' });
+    const candidates = hotelLogin
+      ? store.users.filter((u) => u.role === requestedRole)
+      : store.users.filter((u) => usernameAliases.has(u.username) || u.email.toLowerCase() === email);
+    const matches = candidates.filter((u) => verifyPassword(password, u.passwordHash));
+    if (matches.length > 1) {
+      res.status(401).json({ error: 'More than one account uses this role password. Ask the Owner to set a unique password for each staff login.' });
+      return;
+    }
+    const user = matches[0];
+    if (!user) {
+      res.status(401).json({ error: 'Invalid Hotel username, staff role, or password.' });
       return;
     }
     if (!user.active) {

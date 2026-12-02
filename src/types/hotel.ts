@@ -223,6 +223,39 @@ export interface KitchenBonoOrder {
   createdAt: string;
 }
 
+export type BonoHandoverEventType = 'allocation' | 'waiter_issue' | 'settlement';
+export type BonoHandoverStatus =
+  | 'Pending Cashier Acceptance'
+  | 'Accepted'
+  | 'Issued'
+  | 'Settled';
+export type BonoVarianceReason = 'Voided/Cancelled' | 'Shortage' | 'Over' | 'Pending Return';
+
+export interface BonoHandoverEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  eventType: BonoHandoverEventType;
+  status: BonoHandoverStatus;
+  cashierId: string;
+  cashierName: string;
+  cashierEmail?: string;
+  waiterId?: string;
+  waiterName?: string;
+  bonoQuantity: number;
+  bonoValue: number; // ETB per bono
+  startingCash?: number;
+  returnedUnusedQuantity?: number;
+  usedBonos?: number;
+  expectedCash?: number;
+  collectedCash?: number;
+  variance?: number;
+  varianceReason?: BonoVarianceReason;
+  createdBy: string;
+  acceptedBy?: string;
+  acceptedAt?: string;
+  createdAt: string;
+}
+
 export interface CashierHandover {
   id: string;
   date: string; // YYYY-MM-DD
@@ -574,6 +607,7 @@ export interface HotelDatabase {
   barSales: BarSale[];
   kitchenBonos: KitchenBonoOrder[];
   cashierHandovers: CashierHandover[];
+  bonoHandoverEntries: BonoHandoverEntry[];
   financeSubmissions: FinanceOwnerSubmission[];
   bottleReturns: BottleReturnEntry[];
   dayLocks: DayLock[];

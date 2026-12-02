@@ -19,6 +19,7 @@ import { formatDisplayDate, formatETB, getTodayISO } from '../../utils/ethiopian
 import { exportToCSV } from '../../utils/exportUtils';
 import { PrintHeader } from '../common/PrintHeader';
 import { TableExportBar } from '../common/TableExportBar';
+import { BonoHandoverPanel } from '../common/BonoHandoverPanel';
 
 const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'Stock Purchase',
@@ -437,6 +438,8 @@ export const CashierModule: React.FC = () => {
           </button>
         </div>
       )}
+
+      <BonoHandoverPanel mode="cashier" />
 
       {/* Daily Balance & Handover to Finance */}
       <div className="bg-slate-900 text-white rounded-xl p-5 sm:p-6 space-y-4">
