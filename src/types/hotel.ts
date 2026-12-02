@@ -11,6 +11,7 @@ export type UserRole =
   | 'cashier'
   | 'waiter'
   | 'kitchen'
+  | 'audit'
   | 'itadmin';
 
 export interface SystemUser {

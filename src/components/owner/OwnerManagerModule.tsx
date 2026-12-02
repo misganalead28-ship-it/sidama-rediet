@@ -7,16 +7,20 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Crown,
+  Edit3,
   Eye,
   EyeOff,
   FileCheck2,
+  KeyRound,
   PackagePlus,
   Search,
+  Trash2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { useHotel } from '../../context/HotelContext';
-import { PaymentMethod } from '../../types/hotel';
+import { Employee, PaymentMethod, UserRole } from '../../types/hotel';
 import {
   formatDisplayDate,
   formatETB,
@@ -55,16 +59,21 @@ const PAYMENT_OPTIONS: PaymentMethod[] = ['Cash', 'Bank Transfer', 'Telebirr', '
 export const OwnerManagerModule: React.FC = () => {
   const {
     db,
+    t,
     language,
     calendarMode,
     permissions,
-    setActiveModule,
     createStorePurchase,
     confirmStoreReconciliation,
     fulfillRequisition,
     rejectRequisition,
     approvePayrollRun,
     acknowledgeFinanceSubmission,
+    updateSystemUser,
+    addSystemUser,
+    addEmployee,
+    updateEmployeeStatus,
+    deleteEmployee,
   } = useHotel();
 
   const todayISO = getTodayISO();
@@ -91,6 +100,30 @@ export const OwnerManagerModule: React.FC = () => {
   const [showStockMonitor, setShowStockMonitor] = useState(false);
   const [stockSearch, setStockSearch] = useState('');
   const [showPurchaseHistory, setShowPurchaseHistory] = useState(false);
+  const [showStaffCenterModal, setShowStaffCenterModal] = useState(false);
+  const [staffCenterTab, setStaffCenterTab] = useState<'passwords' | 'employees'>('passwords');
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editUsername, setEditUsername] = useState('hotel');
+  const [editPassword, setEditPassword] = useState('');
+  const [editPin, setEditPin] = useState('');
+  const [editRole, setEditRole] = useState<UserRole>('cashier');
+  const [editUserName, setEditUserName] = useState('');
+  const [staffModalFeedback, setStaffModalFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
+
+  // Employee Register / Delete state (Owner/Manager)
+  const [empCode, setEmpCode] = useState('');
+  const [empName, setEmpName] = useState('');
+  const [empAmName, setEmpAmName] = useState('');
+  const [empRoleTitle, setEmpRoleTitle] = useState('Cashier');
+  const [empDept, setEmpDept] = useState<Employee['department']>('Finance & Store');
+  const [empSalary, setEmpSalary] = useState('');
+  const [confirmDeleteEmp, setConfirmDeleteEmp] = useState<{
+    id: string;
+    name: string;
+    code: string;
+  } | null>(null);
 
   const selectedItem = useMemo(
     () => db.inventory.find((i) => i.id === selectedItemId) ?? db.inventory[0],
@@ -483,11 +516,17 @@ export const OwnerManagerModule: React.FC = () => {
               {permissions.canManageUsers && (
                 <button
                   type="button"
-                  onClick={() => setActiveModule('audit')}
+                  onClick={() => {
+                    setStaffModalFeedback(null);
+                    setEditingUserId(null);
+                    setShowStaffCenterModal(true);
+                  }}
                   className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-amber-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Users className="w-4 h-4" />
-                  <span>{language === 'am' ? 'የሰራተኞች መግቢያ' : 'Staff Accounts'}</span>
+                  <KeyRound className="w-4 h-4" />
+                  <span>
+                    {language === 'am' ? 'የይለፍ ቃል እና ሰራተኞች' : 'Role Passwords & Staff'}
+                  </span>
                 </button>
               )}
             </div>
@@ -2252,6 +2291,487 @@ export const OwnerManagerModule: React.FC = () => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Owner In-Module Role Passwords & Employee Register/Delete Center */}
+      {showStaffCenterModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Users className="w-5 h-5 text-amber-400" />
+                <h2 className="text-base font-bold">
+                  {language === 'am'
+                    ? 'የሚና ይለፍ ቃል / PIN እና የሰራተኛ መመዝገቢያ'
+                    : 'Role Passwords / PINs & Staff Directory'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStaffCenterModal(false)}
+                className="p-1.5 text-slate-300 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setStaffCenterTab('passwords')}
+                className={`px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+                  staffCenterTab === 'passwords'
+                    ? 'bg-slate-900 text-amber-400 border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300'
+                }`}
+              >
+                {language === 'am'
+                  ? `የሚና ይለፍ ቃል እና PIN (${db.users.length})`
+                  : `Role Passwords & PINs (${db.users.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setStaffCenterTab('employees')}
+                className={`px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+                  staffCenterTab === 'employees'
+                    ? 'bg-slate-900 text-amber-400 border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300'
+                }`}
+              >
+                {language === 'am'
+                  ? `ሰራተኛ መመዝገቢያ እና መሰረዣ (${db.employees.length})`
+                  : `Register & Delete Employees (${db.employees.length})`}
+              </button>
+            </div>
+
+            {staffModalFeedback && (
+              <div
+                className={`mx-5 mt-3 px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center justify-between ${
+                  staffModalFeedback.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                <span>{staffModalFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setStaffModalFeedback(null)}
+                  className="cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs">
+              {staffCenterTab === 'passwords' && (
+                <>
+                  {editingUserId && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const res =
+                          editingUserId === '__new__'
+                            ? await addSystemUser({
+                                username: editUsername.trim().toLowerCase() || 'hotel',
+                                password: editPassword.trim(),
+                                pinCode: editPin.trim() || undefined,
+                                name: editUserName.trim(),
+                                amharicName: editUserName.trim(),
+                                email: `${editRole}-${Date.now()}@sidamarediethotel.et`,
+                                phone: '+251 916 000 000',
+                                role: editRole,
+                                active: true,
+                              })
+                            : await updateSystemUser(editingUserId, {
+                                username: editUsername.trim().toLowerCase() || 'hotel',
+                                ...(editPassword.trim() ? { password: editPassword.trim() } : {}),
+                                ...(editPin.trim() ? { pinCode: editPin.trim() } : {}),
+                              });
+                        if (!res.ok) {
+                          setStaffModalFeedback({
+                            ok: false,
+                            text: res.error ?? 'Failed to save user credentials.',
+                          });
+                          return;
+                        }
+                        setStaffModalFeedback({
+                          ok: true,
+                          text:
+                            language === 'am'
+                              ? 'የመግቢያ መረጃ ተዘምኗል።'
+                              : 'Credentials saved successfully.',
+                        });
+                        setEditingUserId(null);
+                        setEditPassword('');
+                        setEditPin('');
+                      }}
+                      className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3"
+                    >
+                      <div className="flex items-center justify-between font-bold text-slate-900">
+                        <span>
+                          {editingUserId === '__new__'
+                            ? language === 'am'
+                              ? 'አዲስ የሚና መግቢያ ፍጠር'
+                              : 'Add Role Account'
+                            : language === 'am'
+                            ? `የመግቢያ ፓስወርድ / PIN ማዘመኛ: ${editUserName}`
+                            : `Update Password / PIN: ${editUserName}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingUserId(null)}
+                          className="cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                        {editingUserId === '__new__' && (
+                          <>
+                            <input
+                              type="text"
+                              required
+                              value={editUserName}
+                              onChange={(e) => setEditUserName(e.target.value)}
+                              placeholder="Full Name"
+                              className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                            />
+                            <select
+                              value={editRole}
+                              onChange={(e) => setEditRole(e.target.value as UserRole)}
+                              className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                            >
+                              <option value="owner">{t.roles.owner}</option>
+                              <option value="manager">{t.roles.manager}</option>
+                              <option value="cashier">{t.roles.cashier}</option>
+                              <option value="storekeeper">{t.roles.storekeeper}</option>
+                              <option value="barman">{t.roles.barman}</option>
+                              <option value="kitchen">{t.roles.kitchen}</option>
+                              <option value="finance">{t.roles.finance}</option>
+                              <option value="audit">{t.roles.audit}</option>
+                            </select>
+                          </>
+                        )}
+                        <input
+                          type="text"
+                          required
+                          value={editUsername}
+                          onChange={(e) => setEditUsername(e.target.value)}
+                          placeholder="Username (Hotel)"
+                          className="px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
+                        />
+                        <input
+                          type="password"
+                          required={editingUserId === '__new__'}
+                          minLength={4}
+                          value={editPassword}
+                          onChange={(e) => setEditPassword(e.target.value)}
+                          placeholder={
+                            editingUserId === '__new__' ? 'Password (min 4)' : 'New Password (optional)'
+                          }
+                          className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                        />
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]{4,6}"
+                          value={editPin}
+                          onChange={(e) => setEditPin(e.target.value)}
+                          placeholder="PIN (4-6 digits)"
+                          className="px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
+                        />
+                        <button
+                          type="submit"
+                          className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                        >
+                          {t.common.save}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingUserId('__new__');
+                        setEditUsername('hotel');
+                        setEditPassword('');
+                        setEditPin('');
+                        setEditUserName('');
+                        setEditRole('cashier');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>{language === 'am' ? 'አዲስ ሚና ጨምር' : 'Add Role Login'}</span>
+                    </button>
+                  </div>
+
+                  <table className="w-full text-left border-collapse border border-slate-200 rounded-xl overflow-hidden">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                        <th className="py-2.5 px-3">Role / Name</th>
+                        <th className="py-2.5 px-3">Username</th>
+                        <th className="py-2.5 px-3">PIN</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3 text-right">Update Password</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {db.users.map((u) => (
+                        <tr key={u.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-slate-900">{t.roles[u.role]}</div>
+                            <div className="text-slate-500">{u.name}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono">{u.username || 'hotel'}</td>
+                          <td className="py-2.5 px-3 font-mono">{u.pinCode || '••••'}</td>
+                          <td className="py-2.5 px-3">
+                            <button
+                              type="button"
+                              onClick={() => void updateSystemUser(u.id, { active: !u.active })}
+                              className={`px-2 py-1 rounded border font-semibold cursor-pointer ${
+                                u.active
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-300'
+                              }`}
+                            >
+                              {u.active ? 'Active' : 'Disabled'}
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingUserId(u.id);
+                                setEditUsername(u.username || 'hotel');
+                                setEditPassword('');
+                                setEditPin(u.pinCode || '');
+                                setEditUserName(`${u.name} (${t.roles[u.role]})`);
+                                setEditRole(u.role);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer font-semibold"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>{language === 'am' ? 'ይለፍ ቃል ቀይር' : 'Change Password'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
+
+              {staffCenterTab === 'employees' && (
+                <>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!empName.trim() || !empSalary) return;
+                      addEmployee({
+                        employeeCode:
+                          empCode.trim() ||
+                          `SRH-${String(db.employees.length + 1).padStart(3, '0')}`,
+                        name: empName.trim(),
+                        amharicName: empAmName.trim() || empName.trim(),
+                        roleTitle: empRoleTitle,
+                        department: empDept,
+                        basicSalary: Number(empSalary) || 0,
+                        transportAllowance: 600,
+                        positionAllowance: 0,
+                        bankOrTelebirr: 'Cash / Telebirr',
+                        hireDate: todayISO,
+                        status: 'Active',
+                      });
+                      setEmpCode('');
+                      setEmpName('');
+                      setEmpAmName('');
+                      setEmpSalary('');
+                      setStaffModalFeedback({
+                        ok: true,
+                        text:
+                          language === 'am'
+                            ? 'አዲስ ሰራተኛ ተመዝግቧል።'
+                            : 'New employee registered.',
+                      });
+                    }}
+                    className="p-4 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2.5"
+                  >
+                    <input
+                      type="text"
+                      required
+                      value={empName}
+                      onChange={(e) => setEmpName(e.target.value)}
+                      placeholder="Full Name"
+                      className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                    <input
+                      type="text"
+                      value={empAmName}
+                      onChange={(e) => setEmpAmName(e.target.value)}
+                      placeholder="ስም (አማርኛ)"
+                      className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                    <input
+                      type="text"
+                      value={empCode}
+                      onChange={(e) => setEmpCode(e.target.value)}
+                      placeholder="Code (SRH-010)"
+                      className="px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
+                    />
+                    <select
+                      value={empRoleTitle}
+                      onChange={(e) => {
+                        setEmpRoleTitle(e.target.value);
+                        const deptMap: Record<string, Employee['department']> = {
+                          Cashier: 'Finance & Store',
+                          Storekeeper: 'Finance & Store',
+                          Barman: 'Bar & Restaurant',
+                          'Head Chef': 'Kitchen',
+                          Cook: 'Kitchen',
+                          'Jebena Buna Server': 'Bar & Restaurant',
+                          Waiter: 'Bar & Restaurant',
+                          Cleaner: 'Cleaning & Facility',
+                        };
+                        setEmpDept(deptMap[e.target.value] ?? 'Management');
+                      }}
+                      className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="Cashier">Cashier</option>
+                      <option value="Storekeeper">Storekeeper</option>
+                      <option value="Barman">Barman</option>
+                      <option value="Head Chef">Head Chef</option>
+                      <option value="Cook">Cook</option>
+                      <option value="Jebena Buna Server">Jebena Buna Server</option>
+                      <option value="Waiter">Waiter</option>
+                      <option value="Cleaner">Cleaner</option>
+                    </select>
+                    <input
+                      type="number"
+                      required
+                      min="1"
+                      value={empSalary}
+                      onChange={(e) => setEmpSalary(e.target.value)}
+                      placeholder="Basic ETB"
+                      className="px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                    >
+                      {language === 'am' ? 'ሰራተኛ መዝግብ' : 'Register'}
+                    </button>
+                  </form>
+
+                  {confirmDeleteEmp && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3">
+                      <span className="font-semibold text-rose-900">
+                        {language === 'am'
+                          ? `${confirmDeleteEmp.name} (${confirmDeleteEmp.code}) ይሰረዝ?`
+                          : `Confirm delete ${confirmDeleteEmp.name} (${confirmDeleteEmp.code})?`}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteEmp(null)}
+                          className="px-3 py-1.5 border border-slate-300 bg-white rounded-lg cursor-pointer"
+                        >
+                          {t.common.cancel}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = deleteEmployee(confirmDeleteEmp.id);
+                            setConfirmDeleteEmp(null);
+                            setStaffModalFeedback(
+                              res.ok
+                                ? {
+                                    ok: true,
+                                    text:
+                                      language === 'am'
+                                        ? 'ሰራተኛ ተሰርዟል።'
+                                        : 'Employee deleted.',
+                                  }
+                                : { ok: false, text: res.error ?? 'Failed' }
+                            );
+                          }}
+                          className="px-3 py-1.5 bg-rose-600 text-white font-bold rounded-lg cursor-pointer"
+                        >
+                          {t.common.delete}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <table className="w-full text-left border-collapse border border-slate-200 rounded-xl overflow-hidden">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                        <th className="py-2.5 px-3">Code</th>
+                        <th className="py-2.5 px-3">Name</th>
+                        <th className="py-2.5 px-3">Role & Dept</th>
+                        <th className="py-2.5 px-3 text-right">Basic Salary</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3 text-right">
+                          {language === 'am' ? 'ሰርዝ' : 'Delete'}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {db.employees.map((emp) => (
+                        <tr key={emp.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3 font-mono text-slate-500">
+                            {emp.employeeCode}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900">
+                            {emp.name} · {emp.amharicName}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-600">
+                            {emp.roleTitle} · {emp.department}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold">
+                            {formatETB(emp.basicSalary)}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <select
+                              value={emp.status}
+                              onChange={(e) =>
+                                updateEmployeeStatus(emp.id, e.target.value as Employee['status'])
+                              }
+                              className="px-2 py-1 border border-slate-300 rounded bg-white text-xs"
+                            >
+                              <option value="Active">Active</option>
+                              <option value="On Leave">On Leave</option>
+                              <option value="Terminated">Terminated</option>
+                            </select>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteEmp({
+                                  id: emp.id,
+                                  name: emp.name,
+                                  code: emp.employeeCode,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{language === 'am' ? 'ሰርዝ' : 'Delete'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
             </div>
           </div>
         </div>

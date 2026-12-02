@@ -84,7 +84,7 @@ service cloud.firestore {
     }
 
     function isValidRole(role) {
-      return role in ['owner', 'manager', 'finance', 'storekeeper', 'barman', 'cashier', 'waiter', 'kitchen', 'itadmin'];
+      return role in ['owner', 'manager', 'finance', 'storekeeper', 'barman', 'cashier', 'waiter', 'kitchen', 'audit', 'itadmin'];
     }
 
     function isOptString(data, key, maxLen) {

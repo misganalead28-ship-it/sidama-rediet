@@ -39,7 +39,7 @@ export function createSeedDatabase(): HotelDatabase {
   const users: SystemUser[] = [
     {
       id: 'usr-owner',
-      username: 'admin',
+      username: 'hotel',
       name: 'Kidist Zenebe',
       amharicName: 'ቅድስት ዘነበ',
       email: 'misganalead28@gmail.com',
@@ -50,7 +50,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-manager',
-      username: 'manager',
+      username: 'hotel',
       name: 'Ato Samuel Tadesse',
       amharicName: 'አቶ ሳሙኤል ታደሰ',
       email: 'samuel.manager@sidamarediethotel.et',
@@ -61,7 +61,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-finance',
-      username: 'finance',
+      username: 'hotel',
       name: 'W/ro Tigist Alemu',
       amharicName: 'ወ/ሮ ትግስት አለሙ',
       email: 'tigist.finance@sidamarediethotel.et',
@@ -72,7 +72,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-store',
-      username: 'store',
+      username: 'hotel',
       name: 'Ato Dawit Lemma',
       amharicName: 'አቶ ዳዊት ለማ',
       role: 'storekeeper',
@@ -83,7 +83,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-barman',
-      username: 'barman',
+      username: 'hotel',
       name: 'Bereket Shiferaw',
       amharicName: 'በረከት ሽፈራው',
       email: 'bereket.bar@sidamarediethotel.et',
@@ -94,7 +94,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-cashier',
-      username: 'cashier',
+      username: 'hotel',
       name: 'Selamawit Girma',
       amharicName: 'ሰላማዊት ግርማ',
       email: 'selam.cashier@sidamarediethotel.et',
@@ -105,7 +105,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-kitchen',
-      username: 'kitchen',
+      username: 'hotel',
       name: 'Chef Tigist Hailu',
       amharicName: 'ሼፍ ትግስት ኃይሉ',
       email: 'tigist.kitchen@sidamarediethotel.et',
@@ -115,8 +115,19 @@ export function createSeedDatabase(): HotelDatabase {
       active: true,
     },
     {
+      id: 'usr-audit',
+      username: 'hotel',
+      name: 'Internal Auditor',
+      amharicName: 'የውስጥ ኦዲተር',
+      email: 'audit@sidamarediethotel.et',
+      role: 'audit',
+      phone: '+251 916 000 108',
+      pinCode: '1008',
+      active: true,
+    },
+    {
       id: 'usr-itadmin',
-      username: 'itadmin',
+      username: 'hotel',
       name: 'IT System Admin',
       amharicName: 'የIT አስተዳዳሪ',
       email: 'itadmin@sidamarediethotel.et',

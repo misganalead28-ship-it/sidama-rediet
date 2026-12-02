@@ -98,6 +98,7 @@ export const FinanceModule: React.FC = () => {
     deleteTransaction,
     addEmployee,
     updateEmployeeStatus,
+    deleteEmployee,
     addStaffLoan,
     recordLoanRepayment,
     finalizePayrollRun,
@@ -121,6 +122,11 @@ export const FinanceModule: React.FC = () => {
   const [showStaffDirectory, setShowStaffDirectory] = useState(false);
   const [showLoansModal, setShowLoansModal] = useState(false);
   const [showAddStaffModal, setShowAddStaffModal] = useState(false);
+  const [confirmDeleteEmp, setConfirmDeleteEmp] = useState<{
+    id: string;
+    name: string;
+    code: string;
+  } | null>(null);
   const [selectedPayslip, setSelectedPayslip] = useState<{
     line: PayrollLine;
     monthLabel: string;
@@ -361,7 +367,24 @@ export const FinanceModule: React.FC = () => {
     setEmpBank('');
     setFeedback({
       ok: true,
-      text: language === 'am' ? 'አዲስ ሰራተኛ ተመዝግቧል።' : 'Staff member added.',
+      text: language === 'am' ? 'አዲስ ሰራተኛ ተመዝግቧል።' : 'Employee registered.',
+    });
+  };
+
+  const handleConfirmDeleteEmployee = () => {
+    if (!confirmDeleteEmp) return;
+    const res = deleteEmployee(confirmDeleteEmp.id);
+    setConfirmDeleteEmp(null);
+    if (!res.ok) {
+      setFeedback({ ok: false, text: res.error ?? 'Failed to delete employee.' });
+      return;
+    }
+    setFeedback({
+      ok: true,
+      text:
+        language === 'am'
+          ? `ሰራተኛ ${confirmDeleteEmp.name} (${confirmDeleteEmp.code}) ተሰርዟል።`
+          : `Employee ${confirmDeleteEmp.name} (${confirmDeleteEmp.code}) deleted.`,
     });
   };
 
@@ -943,10 +966,10 @@ export const FinanceModule: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowAddStaffModal(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
               >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>{language === 'am' ? 'ሰራተኛ ጨምር' : 'Add Staff'}</span>
+                <UserPlus className="w-3.5 h-3.5 text-amber-400" />
+                <span>{language === 'am' ? 'ሰራተኛ መዝግብ' : 'Register Employee'}</span>
               </button>
               <button
                 type="button"
@@ -1023,6 +1046,9 @@ export const FinanceModule: React.FC = () => {
                       <th className="py-2.5 px-4">Role & Dept</th>
                       <th className="py-2.5 px-4 text-right">Basic Salary</th>
                       <th className="py-2.5 px-4">Status</th>
+                      <th className="py-2.5 px-4 text-right no-print">
+                        {language === 'am' ? 'ሰርዝ' : 'Delete'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1050,6 +1076,23 @@ export const FinanceModule: React.FC = () => {
                             <option value="On Leave">On Leave</option>
                             <option value="Terminated">Terminated</option>
                           </select>
+                        </td>
+                        <td className="py-2.5 px-4 text-right no-print">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmDeleteEmp({
+                                id: emp.id,
+                                name: emp.name,
+                                code: emp.employeeCode,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded cursor-pointer"
+                            title={language === 'am' ? 'ሰራተኛ ሰርዝ' : 'Delete Employee'}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{language === 'am' ? 'ሰርዝ' : 'Delete'}</span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -1491,6 +1534,38 @@ export const FinanceModule: React.FC = () => {
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Print / PDF</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Confirm Delete Employee */}
+      {confirmDeleteEmp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-sm w-full p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-950">
+              {language === 'am' ? 'ሰራተኛ ይሰረዝ?' : 'Delete Employee?'}
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {language === 'am'
+                ? `${confirmDeleteEmp.name} (${confirmDeleteEmp.code}) ከሰራተኛ መዝገብ እንዲሰረዝ እርግጠኛ ነዎት?`
+                : `Are you sure you want to remove ${confirmDeleteEmp.name} (${confirmDeleteEmp.code}) from the staff directory?`}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteEmp(null)}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg cursor-pointer"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteEmployee}
+                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
+              >
+                {t.common.delete}
               </button>
             </div>
           </div>
