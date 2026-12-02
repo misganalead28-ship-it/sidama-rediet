@@ -151,7 +151,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col justify-between p-4 sm:p-8 text-slate-900">
       <div className="flex items-center justify-between max-w-5xl w-full mx-auto gap-3">
-        <div className="text-xs sm:text-sm font-bold tracking-wide text-amber-400 truncate">
+        <div className="text-xs sm:text-sm font-bold tracking-wide text-sky-300 truncate">
           ሲዳማ ረድኤት ሆቴል · Sidama Rediet Hotel
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -161,14 +161,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               onClick={() => setQrModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors whitespace-nowrap cursor-pointer"
             >
-              <QrCode className="w-3.5 h-3.5 text-amber-400" />
+              <QrCode className="w-3.5 h-3.5 text-sky-300" />
               <span>{language === 'am' ? 'ዲጂታል QR ሜኑ' : 'Digital QR Menu'}</span>
             </button>
           )}
           <button
             type="button"
             onClick={onToggleLanguage}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors whitespace-nowrap cursor-pointer shadow-xs"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-950 bg-sky-300 hover:bg-sky-200 rounded-md transition-colors whitespace-nowrap cursor-pointer shadow-xs"
           >
             <Globe className="w-3.5 h-3.5 text-slate-950" />
             <span>{language === 'en' ? 'አማርኛ' : 'English'}</span>
@@ -177,7 +177,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       </div>
 
       <div className="max-w-md w-full mx-auto bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xl my-6">
-        <div className="h-1.5 w-full bg-amber-500" />
+        <div className="h-1.5 w-full bg-sky-300" />
         <div className="bg-slate-900 px-6 pt-5 pb-4 flex flex-col items-center border-b border-slate-800">
           <img
             src={BRAND_LOGO_URL}
@@ -189,7 +189,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
         <div className="p-6 sm:p-7 space-y-5 bg-white text-slate-900">
           <div className="space-y-1 text-center">
-            <div className="text-xs font-bold tracking-wider text-amber-700 uppercase">
+            <div className="text-xs font-bold tracking-wider text-sky-700 uppercase">
               ሲዳማ ረድኤት ሆቴል · Sidama Rediet Hotel
             </div>
             <h1 className="text-xl font-bold tracking-tight text-slate-950">
@@ -202,7 +202,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 : 'Staff Sign In'}
             </h1>
             <p className="text-xs text-slate-500 flex items-center justify-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <MapPin className="w-3.5 h-3.5 text-sky-500 shrink-0" />
               <span>
                 {language === 'am'
                   ? 'አለታ ወንዶ፣ ሲዳማ · የሆቴል አስተዳደር ስርዓት'
@@ -247,7 +247,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 onClick={onRetryWorkspace}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
               >
-                <RefreshCw className="w-4 h-4 text-amber-400" />
+                <RefreshCw className="w-4 h-4 text-sky-300" />
                 <span>{language === 'am' ? 'እንደገና ሞክር' : 'Retry Connection'}</span>
               </button>
               {onSignOut && (
@@ -282,7 +282,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     required
                     value={setupUsername}
                     onChange={(e) => setSetupUsername(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
                 <div>
@@ -294,7 +294,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     required
                     value={setupFullName}
                     onChange={(e) => setSetupFullName(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
               </div>
@@ -311,7 +311,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     value={setupPassword}
                     onChange={(e) => setSetupPassword(e.target.value)}
                     placeholder="••••••"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
                 <div>
@@ -325,7 +325,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     value={setupConfirmPassword}
                     onChange={(e) => setSetupConfirmPassword(e.target.value)}
                     placeholder="••••••"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
               </div>
@@ -336,7 +336,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     type="checkbox"
                     checked={createStarterStaff}
                     onChange={(e) => setCreateStarterStaff(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-amber-500"
+                    className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-sky-500"
                   />
                   <span>
                     {language === 'am'
@@ -358,7 +358,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       value={staffPassword}
                       onChange={(e) => setStaffPassword(e.target.value)}
                       placeholder="Set initial staff password"
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
                   </div>
                 )}
@@ -369,7 +369,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 disabled={signingIn}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer shadow-xs"
               >
-                <KeyRound className="w-4 h-4 text-amber-400" />
+                <KeyRound className="w-4 h-4 text-sky-300" />
                 <span>
                   {signingIn
                     ? language === 'am'
@@ -401,7 +401,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         ? 'admin, manager, store, cashier'
                         : 'admin, manager, store, cashier'
                     }
-                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
               </div>
@@ -419,7 +419,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
               </div>
@@ -429,7 +429,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 disabled={signingIn}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer shadow-xs"
               >
-                <KeyRound className="w-4 h-4 text-amber-400" />
+                <KeyRound className="w-4 h-4 text-sky-300" />
                 <span>
                   {signingIn
                     ? language === 'am'
