@@ -523,6 +523,42 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function canCreateBonoHandover(data) {
+      return isAdmin() || (hasActiveGrant() && (
+        (data.eventType == 'allocation' && grantedRole() in ['owner', 'manager'])
+        || (data.eventType in ['waiter_issue', 'settlement'] && grantedRole() == 'cashier')
+      ));
+    }
+
+    function isValidBonoHandoverEntry(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'date', 'eventType', 'status', 'cashierId', 'cashierName', 'bonoQuantity', 'bonoValue', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'date', 'eventType', 'status', 'cashierId', 'cashierName', 'cashierEmail', 'waiterId', 'waiterName', 'bonoQuantity', 'bonoValue', 'startingCash', 'returnedUnusedQuantity', 'usedBonos', 'expectedCash', 'collectedCash', 'variance', 'varianceReason', 'createdBy', 'acceptedBy', 'acceptedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 20
+        && data.eventType in ['allocation', 'waiter_issue', 'settlement']
+        && data.status in ['Pending Cashier Acceptance', 'Accepted', 'Issued', 'Settled']
+        && isValidId(data.cashierId)
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
+        && (!('cashierEmail' in data) || (data.cashierEmail is string && data.cashierEmail.size() >= 3 && data.cashierEmail.size() <= 160))
+        && (!('waiterId' in data) || isValidId(data.waiterId))
+        && isOptString(data, 'waiterName', 120)
+        && data.bonoQuantity is number && data.bonoQuantity >= 0
+        && data.bonoValue is number && data.bonoValue >= 0
+        && isOptNumber(data, 'startingCash')
+        && isOptNumber(data, 'returnedUnusedQuantity')
+        && isOptNumber(data, 'usedBonos')
+        && (!('expectedCash' in data) || data.expectedCash is number)
+        && isOptNumber(data, 'collectedCash')
+        && (!('variance' in data) || data.variance is number)
+        && (!('varianceReason' in data) || data.varianceReason in ['Voided/Cancelled', 'Shortage', 'Over', 'Pending Return'])
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 120
+        && isOptString(data, 'acceptedBy', 120)
+        && isOptString(data, 'acceptedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCashierHandover(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'date', 'totalIncome', 'totalExpense', 'netHandoverAmount', 'cashierName', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'ownerUid', 'date', 'totalIncome', 'totalExpense', 'netHandoverAmount', 'creditTotal', 'cashDigitalTotal', 'cashierName', 'notes', 'status', 'receivedBy', 'receivedDate', 'createdAt', 'updatedAt'])
@@ -1144,6 +1180,34 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(bonoId) && (isAdmin() || isRecordOwner());
+    }
+
+    match /bono_handover_entries/{entryId} {
+      allow get: if isVerifiedEmail() && isValidId(entryId) && (isAdmin() || isRecordOwner());
+      allow list: if isBootstrappedAdmin() || (isVerifiedEmail() && canAccessOwnerUid(existing().ownerUid));
+      allow create: if isVerifiedEmail()
+        && isValidId(entryId)
+        && isValidBonoHandoverEntry(incoming())
+        && incoming().id == entryId
+        && canAccessOwnerUid(incoming().ownerUid)
+        && canCreateBonoHandover(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail()
+        && isValidId(entryId)
+        && isValidBonoHandoverEntry(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().eventType == 'allocation'
+        && existing().status == 'Pending Cashier Acceptance'
+        && incoming().status == 'Accepted'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBy', 'acceptedAt', 'updatedAt'])
+        && (isAdmin() || (hasActiveGrant() && grantedRole() == 'cashier'
+          && 'cashierEmail' in existing()
+          && existing().cashierEmail.lower() == authEmailLower()));
+      allow delete: if isValidId(entryId) && isAdmin();
     }
 
     match /cashier_handovers/{handoverId} {

@@ -20,6 +20,7 @@ import { db, isBootstrappedAdminEmail, handleFirestoreError, OperationType } fro
 import {
   AuditLogEntry,
   BarSale,
+  BonoHandoverEntry,
   BottleReturnEntry,
   CashierHandover,
   DayLock,
@@ -493,6 +494,36 @@ export function toKitchenBonoPayload(k: KitchenBonoOrder, ownerUid: string, isCr
   });
 }
 
+export function toBonoHandoverPayload(entry: BonoHandoverEntry, ownerUid: string, isCreate = true) {
+  return stripUndefined({
+    id: sanitizeId(entry.id),
+    ownerUid: sanitizeId(ownerUid),
+    date: clip(entry.date, LIMITS.DATE, new Date().toISOString().slice(0, 10)),
+    eventType: entry.eventType,
+    status: entry.status,
+    cashierId: sanitizeId(entry.cashierId),
+    cashierName: clip(entry.cashierName, LIMITS.NAME, 'Cashier'),
+    cashierEmail: entry.cashierEmail ? normalizeEmail(entry.cashierEmail) : undefined,
+    waiterId: entry.waiterId ? sanitizeId(entry.waiterId) : undefined,
+    waiterName: entry.waiterName ? clip(entry.waiterName, LIMITS.NAME) : undefined,
+    bonoQuantity: Math.max(0, Math.floor(Number(entry.bonoQuantity) || 0)),
+    bonoValue: Math.max(0, Number(entry.bonoValue) || 0),
+    startingCash: typeof entry.startingCash === 'number' ? Math.max(0, entry.startingCash) : undefined,
+    returnedUnusedQuantity:
+      typeof entry.returnedUnusedQuantity === 'number' ? Math.max(0, entry.returnedUnusedQuantity) : undefined,
+    usedBonos: typeof entry.usedBonos === 'number' ? Math.max(0, entry.usedBonos) : undefined,
+    expectedCash: typeof entry.expectedCash === 'number' ? entry.expectedCash : undefined,
+    collectedCash: typeof entry.collectedCash === 'number' ? Math.max(0, entry.collectedCash) : undefined,
+    variance: typeof entry.variance === 'number' ? entry.variance : undefined,
+    varianceReason: entry.varianceReason,
+    createdBy: clip(entry.createdBy, LIMITS.NAME, 'Staff'),
+    acceptedBy: entry.acceptedBy ? clip(entry.acceptedBy, LIMITS.NAME) : undefined,
+    acceptedAt: entry.acceptedAt,
+    ...(isCreate ? { createdAt: serverTimestamp() } : {}),
+    updatedAt: serverTimestamp(),
+  });
+}
+
 export function toCashierHandoverPayload(h: CashierHandover, ownerUid: string, isCreate = true) {
   return stripUndefined({
     id: sanitizeId(h.id),
@@ -722,7 +753,9 @@ export async function wipeTestDataFromFirestore(
     );
   } else if (scope === 'transactions') {
     deletedDocs = await deleteCollectionDocs(
-      ['transactions', 'cashier_handovers', 'finance_submissions', 'day_locks'],
+      ['transactions',         'cashier_handovers',
+        'bono_handover_entries',
+        'finance_submissions', 'day_locks'],
       workspaceOwnerUid
     );
   } else if (scope === 'audit_logs') {
@@ -772,6 +805,7 @@ export async function wipeTestDataFromFirestore(
         'store_reconciliations',
         'bottle_returns',
         'cashier_handovers',
+        'bono_handover_entries',
         'finance_submissions',
         'day_locks',
         'movements',
@@ -1068,6 +1102,7 @@ export async function seedDatabaseToFirestore(
         'store_reconciliations',
         'bottle_returns',
         'cashier_handovers',
+        'bono_handover_entries',
         'finance_submissions',
         'day_locks',
         'movements',
@@ -1198,6 +1233,13 @@ export async function seedDatabaseToFirestore(
     const sid = sanitizeId(ch.id);
     childOps.push((batch) =>
       batch.set(doc(db, 'cashier_handovers', sid), toCashierHandoverPayload(ch, uid, true))
+    );
+  });
+
+  (dataset.bonoHandoverEntries ?? []).forEach((entry) => {
+    const sid = sanitizeId(entry.id);
+    childOps.push((batch) =>
+      batch.set(doc(db, 'bono_handover_entries', sid), toBonoHandoverPayload(entry, uid, true))
     );
   });
 

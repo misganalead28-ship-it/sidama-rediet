@@ -27,6 +27,7 @@ import {
 import { exportToCSV } from '../../utils/exportUtils';
 import { PrintHeader } from '../common/PrintHeader';
 import { TableExportBar } from '../common/TableExportBar';
+import { BonoHandoverPanel } from '../common/BonoHandoverPanel';
 
 type OwnerViewMode = 'operations' | 'complete_info';
 type PeriodGranularity = 'day' | 'month' | 'year';
@@ -549,6 +550,7 @@ export const OwnerManagerModule: React.FC = () => {
       {/* =================================================================== */}
       {ownerMode === 'operations' && (
         <>
+          <BonoHandoverPanel mode="owner" />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Card 1: Stock-In Purchase to Store (LOV + Action Button) */}
             <form
