@@ -2234,7 +2234,7 @@ export const BonoHandoverPanel: React.FC<{ mode: PanelMode; section?: PanelSecti
           )}
 
           {/* Live Waiter Float Accountability Table */}
-          {(showIssueReplenish || showTransferCredit) && (
+          {(showIssueReplenish || showTransferCredit || showSettlementRollover) && (
             <div className="overflow-hidden rounded-lg border border-slate-200">
               <div className="border-b border-slate-200 bg-[#F8FAFC] px-4 py-2.5 text-xs font-bold text-slate-800 flex items-center justify-between">
                 <span>
