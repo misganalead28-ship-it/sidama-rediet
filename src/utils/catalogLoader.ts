@@ -49,20 +49,31 @@ export function normalizeMenuCategory(
     cat === 'spirits & wines' ||
     cat.includes('wine') ||
     cat.includes('spirit') ||
-    cat.includes('whisky') ||
     title.includes('wine') ||
     title.includes('ወይን') ||
-    title.includes('whisky') ||
-    title.includes('johnnie') ||
-    title.includes('chivas') ||
-    title.includes('jack daniel') ||
-    title.includes('jameson') ||
-    title.includes('absolut') ||
+    title.includes('supermint') ||
+    title.includes("baro's") ||
+    title.includes('baros') ||
+    title.includes('crystal') ||
+    title.includes('ouzo') ||
+    title.includes('ኡዞ') ||
+    title.includes('brandy') ||
+    title.includes('ብራንዲ') ||
+    title.includes('cognac') ||
+    title.includes('ኮኛክ') ||
+    title.includes('areke') ||
+    title.includes('አረቄ') ||
     title.includes('gin') ||
+    title.includes('ጅን') ||
     title.includes('vodka') ||
     title.includes('gouder') ||
+    title.includes('ጉደር') ||
     title.includes('awash') ||
+    title.includes('አዋሽ') ||
+    title.includes('kamilat') ||
+    title.includes('ካሚላት') ||
     title.includes('acacia') ||
+    title.includes('አካሲያ') ||
     title.includes('rift valley')
   ) {
     return 'Spirits & Wines';
@@ -88,12 +99,23 @@ export function normalizeMenuCategory(
     title.includes('water') ||
     title.includes('ውሃ') ||
     title.includes('ambo') ||
+    title.includes('አምቦ') ||
     title.includes('coca') ||
+    title.includes('coke') ||
+    title.includes('ኮካ') ||
     title.includes('fanta') ||
     title.includes('sprite') ||
     title.includes('pepsi') ||
+    title.includes('ፔፕሲ') ||
     title.includes('mirinda') ||
+    title.includes('ሚሪንዳ') ||
     title.includes('7up') ||
+    title.includes('mountain dew') ||
+    title.includes('nova') ||
+    title.includes('rc cola') ||
+    title.includes('fiesta') ||
+    title.includes('schweppes') ||
+    title.includes('tonic') ||
     title.includes('soda') ||
     title.includes('ለስላሳ')
   ) {
@@ -262,6 +284,24 @@ export function isExcludedMenuItem(
     return true;
   }
 
+  // Imported Whisky / Foreign Whisky exclusions
+  if (
+    combined.includes('whisky') ||
+    combined.includes('whiskey') ||
+    combined.includes('johnnie') ||
+    combined.includes('chivas') ||
+    combined.includes('jack daniel') ||
+    combined.includes('jameson') ||
+    combined.includes('ballantine') ||
+    combined.includes('glenfiddich') ||
+    combined.includes('scotch') ||
+    combined.includes('bourbon') ||
+    combined.includes('absolut') ||
+    combined.includes('ውስኪ')
+  ) {
+    return true;
+  }
+
   return false;
 }
 
@@ -371,7 +411,19 @@ export function isExcludedCatalogItem(
     combined.includes('ማኪያቶ') ||
     combined.includes('hot chocolate') ||
     combined.includes('ቸኮሌት') ||
-    combined.includes('cocoa')
+    combined.includes('cocoa') ||
+    combined.includes('whisky') ||
+    combined.includes('whiskey') ||
+    combined.includes('johnnie') ||
+    combined.includes('chivas') ||
+    combined.includes('jack daniel') ||
+    combined.includes('jameson') ||
+    combined.includes('ballantine') ||
+    combined.includes('glenfiddich') ||
+    combined.includes('scotch') ||
+    combined.includes('bourbon') ||
+    combined.includes('absolut') ||
+    combined.includes('ውስኪ')
   ) {
     return true;
   }

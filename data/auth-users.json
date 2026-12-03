@@ -102,16 +102,16 @@
     {
       "id": "usr-audit",
       "username": "hotel",
-      "name": "Internal Auditor",
-      "amharicName": "የውስጥ ኦዲተር",
+      "name": "Administration",
+      "amharicName": "አድሚንስትሬሽን",
       "email": "audit@sidamarediethotel.et",
       "phone": "+251 916 000 108",
       "role": "audit",
       "active": true,
-      "passwordHash": "scrypt:fb5fa4f738db693d83db7bbf5076de48:3f757b75cc2eeecef613d5de151078a241bdb8d5735ca35fc67cbadd0919a8e9cef700700a6005f374b34e0a6953bf49315f08750d2d0c78077392351fd405a4",
+      "passwordHash": "scrypt:a2f3173069e511fb6f6ebfd485e2f92a:3aef0248a6773862a5f9af8aca0c7b0e998a2f49784a8be8e16887501b6bacfdeda32269626be65b80855939e6a5e5f278849cfee1968bfb8e4a3e1a12650a76",
       "pinHash": "scrypt:c734a9edd0a3f9fa99f383c6d5dbd89c:7f89d3834b088dcf163f687f9eb8aea4274149d2f061517f275e1cbe1a4cd2c92c0bad9641a0b647ef31317a6319759b2474f5c0c9f74a19ecdc4f23d3b8cd2e",
       "createdAt": "2026-12-02T08:25:31.416Z",
-      "updatedAt": "2026-12-02T08:25:31.416Z"
+      "updatedAt": "2026-12-03T07:59:46.094Z"
     }
   ]
 }

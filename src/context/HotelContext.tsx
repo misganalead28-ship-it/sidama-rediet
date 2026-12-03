@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { doc, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { createSeedDatabase } from '../data/seedData';
@@ -16,7 +16,10 @@ import {
   AuditAction,
   AuditLogEntry,
   BarSale,
+  BonoDenominationLine,
+  BonoExceptionType,
   BonoHandoverEntry,
+  BonoStation,
   BonoVarianceReason,
   BonoTicketType,
   BottleReturnDirection,
@@ -30,6 +33,7 @@ import {
   Employee,
   FinanceOwnerSubmission,
   FinancialTransaction,
+  HeaderTaskItem,
   HotelDatabase,
   InventoryCategory,
   InventoryItem,
@@ -56,6 +60,14 @@ import {
   UserRole,
   ValuationMethod,
 } from '../types/hotel';
+import {
+  computeCashierBonoStockByDenom,
+  computeLinesFaceValue,
+  computeWaiterBonoStockByDenom,
+  formatDenominationSummary,
+  getEntryDenominations,
+  normalizeDenominationLines,
+} from '../utils/bonoUtils';
 import {
   isExcludedCatalogItem,
   isExcludedMenuItem,
@@ -188,7 +200,7 @@ export interface PermissionMatrix {
 
 export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
   owner: {
-    modules: ['dashboard', 'owner_manager', 'cashier', 'store', 'bar', 'kitchen', 'finance', 'audit'],
+    modules: ['dashboard', 'owner_manager'],
     canManageUsers: true,
     canCleanTestData: true,
     canApproveExpenses: true,
@@ -210,8 +222,31 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canUpdateKdsBar: true,
     canVoidOrDiscountWithoutApproval: true,
   },
+  audit: {
+    modules: ['audit'],
+    canManageUsers: true,
+    canCleanTestData: false,
+    canApproveExpenses: false,
+    canApproveOwnerRequests: false,
+    canDeleteFinancial: false,
+    canRunPayroll: false,
+    canManageInventory: false,
+    canRequestStock: false,
+    canLogWastage: false,
+    canRecordSales: false,
+    canRecordBarSalesOnly: false,
+    canRecordFullExpenses: false,
+    canRecordPettyCash: false,
+    canViewFullPL: true,
+    canTakeOrders: false,
+    canProcessPosPayment: false,
+    canManageMenu: true,
+    canUpdateKdsKitchen: false,
+    canUpdateKdsBar: false,
+    canVoidOrDiscountWithoutApproval: false,
+  },
   itadmin: {
-    modules: ['dashboard', 'audit'],
+    modules: ['audit'],
     canManageUsers: true,
     canCleanTestData: false,
     canApproveExpenses: false,
@@ -228,14 +263,14 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canViewFullPL: false,
     canTakeOrders: false,
     canProcessPosPayment: false,
-    canManageMenu: false,
+    canManageMenu: true,
     canUpdateKdsKitchen: false,
     canUpdateKdsBar: false,
     canVoidOrDiscountWithoutApproval: false,
   },
   manager: {
-    modules: ['dashboard', 'owner_manager', 'cashier', 'store', 'bar', 'kitchen', 'finance', 'audit'],
-    canManageUsers: false,
+    modules: ['dashboard', 'owner_manager'],
+    canManageUsers: true,
     canCleanTestData: false,
     canApproveExpenses: true,
     canApproveOwnerRequests: true,
@@ -257,7 +292,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canVoidOrDiscountWithoutApproval: true,
   },
   finance: {
-    modules: ['dashboard', 'finance', 'audit'],
+    modules: ['finance'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: true,
@@ -280,7 +315,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canVoidOrDiscountWithoutApproval: false,
   },
   storekeeper: {
-    modules: ['dashboard', 'store'],
+    modules: ['store'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: false,
@@ -303,7 +338,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canVoidOrDiscountWithoutApproval: false,
   },
   cashier: {
-    modules: ['dashboard', 'cashier'],
+    modules: ['cashier'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: false,
@@ -326,7 +361,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canVoidOrDiscountWithoutApproval: false,
   },
   waiter: {
-    modules: ['dashboard', 'kitchen', 'bar'],
+    modules: ['bar', 'kitchen'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: false,
@@ -349,7 +384,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canVoidOrDiscountWithoutApproval: false,
   },
   kitchen: {
-    modules: ['dashboard', 'kitchen'],
+    modules: ['kitchen'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: false,
@@ -372,7 +407,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canVoidOrDiscountWithoutApproval: false,
   },
   barman: {
-    modules: ['dashboard', 'bar'],
+    modules: ['bar'],
     canManageUsers: false,
     canCleanTestData: false,
     canApproveExpenses: false,
@@ -456,6 +491,10 @@ interface HotelContextValue {
   permissions: PermissionMatrix;
   activeModule: AppModule;
   setActiveModule: (mod: AppModule) => void;
+  headerTasks: HeaderTaskItem[];
+  activeTaskId: string;
+  setActiveTaskId: (taskId: string) => void;
+  registerHeaderTasks: (moduleId: AppModule, tasks: HeaderTaskItem[], defaultTaskId?: string) => void;
   quickActionModal: 'sale' | 'expense' | 'stock_in' | 'stock_out' | 'loan' | 'requisition' | null;
   setQuickActionModal: (m: 'sale' | 'expense' | 'stock_in' | 'stock_out' | 'loan' | 'requisition' | null) => void;
   // Inventory & Storekeeper
@@ -635,18 +674,59 @@ interface HotelContextValue {
   createBonoAllocation: (payload: {
     date: string;
     cashierId: string;
-    bonoQuantity: number;
-    bonoValue: number;
+    bonoQuantity?: number;
+    bonoValue?: number;
+    lines?: Array<{ bonoValue: number; quantity: number }>;
     startingCash: number;
   }) => { ok: boolean; error?: string };
   acceptBonoAllocation: (entryId: string) => { ok: boolean; error?: string };
-  issueWaiterBonos: (payload: { date: string; waiterId: string; quantity: number }) => { ok: boolean; error?: string };
+  issueWaiterBonos: (payload: {
+    date: string;
+    waiterId: string;
+    bonoValue?: number;
+    quantity?: number;
+    lines?: Array<{ bonoValue: number; quantity: number }>;
+  }) => { ok: boolean; error?: string };
   settleWaiterBonos: (payload: {
     date: string;
     waiterId: string;
-    returnedUnusedQuantity: number;
+    returnedByDenomination?: Record<string, number>;
+    returnedUnusedQuantity?: number;
     collectedCash: number;
     varianceReason?: BonoVarianceReason;
+  }) => { ok: boolean; error?: string };
+  replenishWaiterBonos: (payload: {
+    date: string;
+    waiterId: string;
+    paymentMethod: PaymentMethod;
+    isCredit?: boolean;
+    creditParty?: string;
+    voucherRef?: string;
+    collectedAmount?: number;
+    lines: Array<{ bonoValue: number; quantity: number }>;
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  rolloverWaiterBonos: (payload: {
+    date: string;
+    fromWaiterId: string;
+    toWaiterId: string;
+    lines: Array<{ bonoValue: number; quantity: number }>;
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  recordDropBoxCount: (payload: {
+    date: string;
+    station: BonoStation;
+    lines: Array<{ bonoValue: number; quantity: number }>;
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  recordBonoException: (payload: {
+    date: string;
+    exceptionType: BonoExceptionType;
+    waiterId?: string;
+    station?: BonoStation;
+    amount?: number;
+    lines?: Array<{ bonoValue: number; quantity: number }>;
+    notes: string;
   }) => { ok: boolean; error?: string };
   submitFinanceToOwner: (payload: {
     periodLabel: string;
@@ -680,6 +760,7 @@ interface HotelContextValue {
   // HR & Payroll
   addEmployee: (emp: Omit<Employee, 'id'>) => void;
   updateEmployeeStatus: (id: string, status: Employee['status']) => void;
+  deleteEmployee: (id: string) => { ok: boolean; error?: string };
   addStaffLoan: (payload: {
     employeeId: string;
     type: LoanType;
@@ -708,6 +789,7 @@ interface HotelContextValue {
     id: string,
     updates: Partial<Omit<SystemUser, 'id'>> & { password?: string }
   ) => Promise<{ ok: boolean; error?: string }>;
+  deleteSystemUser: (id: string) => Promise<{ ok: boolean; error?: string }>;
   updateUserRole: (id: string, role: UserRole) => void;
   restoreBackup: (backup: HotelDatabase) => void;
   wipeTestData: (scope: TestWipeScope) => Promise<{ deletedDocs: number }>;
@@ -828,6 +910,54 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
 
   const [activeModule, setActiveModule] = useState<AppModule>('dashboard');
+  const [headerTasksByModule, setHeaderTasksByModule] = useState<
+    Partial<Record<AppModule, HeaderTaskItem[]>>
+  >({});
+  const [activeTaskByModule, setActiveTaskByModule] = useState<
+    Partial<Record<AppModule, string>>
+  >({});
+  const headerTasksRef = useRef(headerTasksByModule);
+  headerTasksRef.current = headerTasksByModule;
+  const activeTaskByModuleRef = useRef(activeTaskByModule);
+  activeTaskByModuleRef.current = activeTaskByModule;
+
+  const registerHeaderTasks = useCallback(
+    (moduleId: AppModule, tasks: HeaderTaskItem[], defaultTaskId?: string) => {
+      const prev = headerTasksRef.current[moduleId];
+      const unchanged =
+        prev &&
+        prev.length === tasks.length &&
+        prev.every(
+          (item, i) =>
+            item.id === tasks[i].id &&
+            item.label === tasks[i].label &&
+            String(item.badge ?? '') === String(tasks[i].badge ?? '')
+        );
+      if (!unchanged) {
+        setHeaderTasksByModule((old) => ({ ...old, [moduleId]: tasks }));
+      }
+      const curTask = activeTaskByModuleRef.current[moduleId];
+      if (!curTask || !tasks.some((t) => t.id === curTask)) {
+        const nextId = defaultTaskId && tasks.some((t) => t.id === defaultTaskId)
+          ? defaultTaskId
+          : tasks[0]?.id ?? '';
+        if (nextId && nextId !== curTask) {
+          setActiveTaskByModule((old) => ({ ...old, [moduleId]: nextId }));
+        }
+      }
+    },
+    []
+  );
+
+  const headerTasks = headerTasksByModule[activeModule] ?? [];
+  const activeTaskId = activeTaskByModule[activeModule] ?? headerTasks[0]?.id ?? '';
+  const setActiveTaskId = useCallback(
+    (taskId: string) => {
+      setActiveTaskByModule((old) => ({ ...old, [activeModule]: taskId }));
+    },
+    [activeModule]
+  );
+
   const [quickActionModal, setQuickActionModal] = useState<
     'sale' | 'expense' | 'stock_in' | 'stock_out' | 'loan' | 'requisition' | null
   >(null);
@@ -916,6 +1046,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         fetch('/api/ops/state', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
         loggedInUser.role === 'owner' ||
         loggedInUser.role === 'manager' ||
+        loggedInUser.role === 'audit' ||
         loggedInUser.role === 'itadmin'
           ? fetch('/api/auth/users', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
           : Promise.resolve(null),
@@ -1846,6 +1977,23 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const rows = snap.docs
             .map((d) => {
               const data = d.data();
+              const parsedDenoms = Array.isArray(data.denominations)
+                ? normalizeDenominationLines(
+                    data.denominations.map((line: Record<string, unknown>) => ({
+                      bonoValue: Number(line?.bonoValue ?? 0),
+                      quantity: Number(line?.quantity ?? 0),
+                      returnedUnusedQuantity:
+                        typeof line?.returnedUnusedQuantity === 'number'
+                          ? line.returnedUnusedQuantity
+                          : undefined,
+                      usedBonos:
+                        typeof line?.usedBonos === 'number' ? line.usedBonos : undefined,
+                      expectedCash:
+                        typeof line?.expectedCash === 'number' ? line.expectedCash : undefined,
+                    }))
+                  )
+                : undefined;
+
               return {
                 id: String(data.id ?? d.id),
                 date: String(data.date ?? ''),
@@ -1856,8 +2004,11 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 cashierEmail: data.cashierEmail ? String(data.cashierEmail) : undefined,
                 waiterId: data.waiterId ? String(data.waiterId) : undefined,
                 waiterName: data.waiterName ? String(data.waiterName) : undefined,
+                targetWaiterId: data.targetWaiterId ? String(data.targetWaiterId) : undefined,
+                targetWaiterName: data.targetWaiterName ? String(data.targetWaiterName) : undefined,
                 bonoQuantity: Number(data.bonoQuantity ?? 0),
                 bonoValue: Number(data.bonoValue ?? 0),
+                denominations: parsedDenoms && parsedDenoms.length > 0 ? parsedDenoms : undefined,
                 startingCash: typeof data.startingCash === 'number' ? data.startingCash : undefined,
                 returnedUnusedQuantity:
                   typeof data.returnedUnusedQuantity === 'number' ? data.returnedUnusedQuantity : undefined,
@@ -1866,6 +2017,13 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 collectedCash: typeof data.collectedCash === 'number' ? data.collectedCash : undefined,
                 variance: typeof data.variance === 'number' ? data.variance : undefined,
                 varianceReason: data.varianceReason as BonoVarianceReason | undefined,
+                paymentMethod: data.paymentMethod as PaymentMethod | undefined,
+                creditParty: data.creditParty ? String(data.creditParty) : undefined,
+                voucherRef: data.voucherRef ? String(data.voucherRef) : undefined,
+                station: data.station as BonoStation | undefined,
+                exceptionType: data.exceptionType as BonoExceptionType | undefined,
+                notes: data.notes ? String(data.notes) : undefined,
+                transactionId: data.transactionId ? String(data.transactionId) : undefined,
                 createdBy: String(data.createdBy ?? ''),
                 acceptedBy: data.acceptedBy ? String(data.acceptedBy) : undefined,
                 acceptedAt: data.acceptedAt ? String(data.acceptedAt) : undefined,
@@ -2094,12 +2252,6 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     if (serverUser && !firebaseUser) {
       const matched = db.users.find((u) => u.id === serverUser.id);
-      if (
-        serverUser.role === 'owner' ||
-        serverUser.role === 'itadmin'
-      ) {
-        return db.users.find((u) => u.id === prefs.activeUserId) ?? matched ?? serverUser;
-      }
       return matched ? { ...matched, role: serverUser.role } : serverUser;
     }
     if (!isAdminAccount && firebaseUser) {
@@ -4963,8 +5115,9 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const createBonoAllocation: HotelContextValue['createBonoAllocation'] = ({
     date,
     cashierId,
-    bonoQuantity,
-    bonoValue,
+    bonoQuantity = 0,
+    bonoValue = 0,
+    lines,
     startingCash,
   }) => {
     if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
@@ -4974,15 +5127,36 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
     const cashier = db.users.find((user) => user.id === cashierId && user.active && user.role === 'cashier');
     if (!cashier) return { ok: false, error: 'Select an active cashier.' };
-    if (!Number.isInteger(bonoQuantity) || bonoQuantity < 0 || !Number.isFinite(startingCash) || startingCash < 0) {
-      return { ok: false, error: 'Enter valid non-negative whole bono quantity and cash amount.' };
+    if (!Number.isFinite(startingCash) || startingCash < 0) {
+      return { ok: false, error: 'Enter a valid non-negative starting cash amount.' };
     }
-    if (bonoQuantity === 0 && startingCash === 0) {
-      return { ok: false, error: 'Enter a bono quantity or starting cash amount.' };
+
+    const rawLines =
+      Array.isArray(lines) && lines.length > 0
+        ? lines
+        : bonoQuantity > 0 || bonoValue > 0
+          ? [{ bonoValue, quantity: bonoQuantity }]
+          : [];
+
+    for (const raw of rawLines) {
+      if (!Number.isInteger(raw.quantity) || raw.quantity <= 0) {
+        return { ok: false, error: 'Each bono denomination must have a whole quantity greater than zero.' };
+      }
+      if (!Number.isFinite(raw.bonoValue) || raw.bonoValue <= 0) {
+        return { ok: false, error: 'Each bono value must be greater than zero ETB.' };
+      }
     }
-    if (bonoQuantity > 0 && (!Number.isFinite(bonoValue) || bonoValue <= 0)) {
-      return { ok: false, error: 'Bono value must be greater than zero.' };
+
+    const normalizedLines = normalizeDenominationLines(rawLines);
+    const totalQuantity = normalizedLines.reduce((sum, line) => sum + line.quantity, 0);
+    if (totalQuantity === 0 && startingCash === 0) {
+      return { ok: false, error: 'Add at least one bono denomination or enter a starting cash amount.' };
     }
+
+    const totalFaceValue = round2(
+      normalizedLines.reduce((sum, line) => sum + line.quantity * line.bonoValue, 0)
+    );
+    const averageValue = totalQuantity > 0 ? round2(totalFaceValue / totalQuantity) : 0;
 
     const entry: BonoHandoverEntry = {
       id: sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
@@ -4992,16 +5166,19 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cashierId: cashier.id,
       cashierName: cashier.name,
       cashierEmail: cashier.email.toLowerCase(),
-      bonoQuantity,
-      bonoValue: round2(bonoValue),
+      bonoQuantity: totalQuantity,
+      bonoValue: averageValue,
+      denominations: normalizedLines.length > 0 ? normalizedLines : undefined,
       startingCash: round2(startingCash),
       createdBy: activeUser.name,
       createdAt: new Date().toISOString(),
     };
+    const denomText =
+      normalizedLines.length > 0 ? formatDenominationSummary(normalizedLines) : '0 bonos';
     const log = createAuditLog(
       'Cashier',
       'TRANSFER',
-      `${activeUser.name} assigned ${bonoQuantity} bonos and ${round2(startingCash).toLocaleString()} ETB starting cash to ${cashier.name}; awaiting cashier acceptance.`
+      `${activeUser.name} assigned ${denomText} (${formatETB(totalFaceValue)}) and ${formatETB(round2(startingCash))} starting cash to ${cashier.name}; awaiting cashier acceptance.`
     );
     setDb((prev) => ({
       ...prev,
@@ -5027,7 +5204,13 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, error: 'Allocation not found, already accepted, or assigned to another cashier.' };
     }
     const acceptedAt = new Date().toISOString();
-    const log = createAuditLog('Cashier', 'APPROVE', `${activeUser.name} accepted ${entry.bonoQuantity} bonos and ${formatETB(entry.startingCash ?? 0)} starting cash from ${entry.createdBy}.`);
+    const denomLines = getEntryDenominations(entry);
+    const denomText = denomLines.length > 0 ? formatDenominationSummary(denomLines) : '0 bonos';
+    const log = createAuditLog(
+      'Cashier',
+      'APPROVE',
+      `${activeUser.name} accepted ${denomText} and ${formatETB(entry.startingCash ?? 0)} starting cash from ${entry.createdBy}.`
+    );
     setDb((prev) => ({
       ...prev,
       bonoHandoverEntries: prev.bonoHandoverEntries.map((item) => item.id === entryId
@@ -5049,33 +5232,93 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { ok: true };
   };
 
-  const issueWaiterBonos: HotelContextValue['issueWaiterBonos'] = ({ date, waiterId, quantity }) => {
+  const issueWaiterBonos: HotelContextValue['issueWaiterBonos'] = ({
+    date,
+    waiterId,
+    bonoValue,
+    quantity,
+    lines,
+  }) => {
     if (!isAuthenticated || activeUser.role !== 'cashier') return { ok: false, error: 'Sign in as Cashier to issue bonos.' };
     if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
-    if (!Number.isInteger(quantity) || quantity <= 0) return { ok: false, error: 'Enter a whole bono quantity greater than zero.' };
     const waiter = db.users.find((user) => user.id === waiterId && user.active && user.role === 'waiter');
     if (!waiter) return { ok: false, error: 'Select an active waiter.' };
 
-    const entries = db.bonoHandoverEntries.filter((entry) => entry.cashierId === activeUser.id);
-    const allocations = entries.filter((entry) => entry.eventType === 'allocation' && entry.status === 'Accepted');
-    const issued = entries.filter((entry) => entry.eventType === 'waiter_issue');
-    const settlements = entries.filter((entry) => entry.eventType === 'settlement');
-    const stockQty = allocations.reduce((sum, entry) => sum + entry.bonoQuantity, 0)
-      + settlements.reduce((sum, entry) => sum + (entry.returnedUnusedQuantity ?? 0), 0)
-      - issued.reduce((sum, entry) => sum + entry.bonoQuantity, 0);
-    const stockValue = allocations.reduce((sum, entry) => sum + entry.bonoQuantity * entry.bonoValue, 0)
-      + settlements.reduce((sum, entry) => sum + (entry.returnedUnusedQuantity ?? 0) * entry.bonoValue, 0)
-      - issued.reduce((sum, entry) => sum + entry.bonoQuantity * entry.bonoValue, 0);
-    if (quantity > stockQty || stockQty <= 0) return { ok: false, error: `Cashier stock has ${Math.max(0, stockQty)} bonos available.` };
-    const bonoValue = round2(stockValue / stockQty);
+    const stockByDenom = computeCashierBonoStockByDenom(db.bonoHandoverEntries, activeUser.id);
+    if (stockByDenom.size === 0) {
+      return { ok: false, error: 'No bonos available in cashier stock. Accept an allocation first.' };
+    }
+
+    let rawLines: Array<{ bonoValue: number; quantity: number }> = [];
+    if (Array.isArray(lines) && lines.length > 0) {
+      rawLines = lines;
+    } else if (typeof quantity === 'number') {
+      const targetVal =
+        typeof bonoValue === 'number' && bonoValue > 0
+          ? bonoValue
+          : stockByDenom.size === 1
+            ? Array.from(stockByDenom.keys())[0]
+            : 0;
+      if (targetVal <= 0) {
+        return { ok: false, error: 'Select a bono denomination value to issue.' };
+      }
+      rawLines = [{ bonoValue: targetVal, quantity }];
+    }
+
+    if (rawLines.length === 0) {
+      return { ok: false, error: 'Select a bono denomination and enter a quantity.' };
+    }
+    for (const raw of rawLines) {
+      if (!Number.isFinite(raw.bonoValue) || raw.bonoValue <= 0) {
+        return { ok: false, error: 'Select a valid bono denomination.' };
+      }
+      if (!Number.isInteger(raw.quantity) || raw.quantity <= 0) {
+        return { ok: false, error: 'Enter a whole bono quantity greater than zero.' };
+      }
+    }
+
+    const normalizedLines = normalizeDenominationLines(rawLines);
+    for (const line of normalizedLines) {
+      const available = stockByDenom.get(line.bonoValue) ?? 0;
+      if (line.quantity > available) {
+        return {
+          ok: false,
+          error: `Cashier stock has only ${available} × ${line.bonoValue} ETB bonos available.`,
+        };
+      }
+    }
+
+    const totalQty = normalizedLines.reduce((sum, line) => sum + line.quantity, 0);
+    const totalVal = round2(
+      normalizedLines.reduce((sum, line) => sum + line.quantity * line.bonoValue, 0)
+    );
+    const avgValue = totalQty > 0 ? round2(totalVal / totalQty) : 0;
+
     const entry: BonoHandoverEntry = {
       id: sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
-      date, eventType: 'waiter_issue', status: 'Issued', cashierId: activeUser.id,
-      cashierName: activeUser.name, waiterId: waiter.id, waiterName: waiter.name,
-      bonoQuantity: quantity, bonoValue, createdBy: activeUser.name, createdAt: new Date().toISOString(),
+      date,
+      eventType: 'waiter_issue',
+      status: 'Issued',
+      cashierId: activeUser.id,
+      cashierName: activeUser.name,
+      waiterId: waiter.id,
+      waiterName: waiter.name,
+      bonoQuantity: totalQty,
+      bonoValue: avgValue,
+      denominations: normalizedLines,
+      createdBy: activeUser.name,
+      createdAt: new Date().toISOString(),
     };
-    const log = createAuditLog('Cashier', 'TRANSFER', `${activeUser.name} issued ${quantity} bonos to waiter ${waiter.name}.`);
-    setDb((prev) => ({ ...prev, bonoHandoverEntries: [entry, ...prev.bonoHandoverEntries], auditLogs: [log, ...prev.auditLogs] }));
+    const log = createAuditLog(
+      'Cashier',
+      'TRANSFER',
+      `${activeUser.name} issued ${formatDenominationSummary(normalizedLines)} (${formatETB(totalVal)}) to waiter ${waiter.name}.`
+    );
+    setDb((prev) => ({
+      ...prev,
+      bonoHandoverEntries: [entry, ...prev.bonoHandoverEntries],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
     if (workspaceOwnerUid) {
       persistFirestore(
         [
@@ -5089,55 +5332,522 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const settleWaiterBonos: HotelContextValue['settleWaiterBonos'] = ({
-    date, waiterId, returnedUnusedQuantity, collectedCash, varianceReason,
+    date,
+    waiterId,
+    returnedByDenomination,
+    returnedUnusedQuantity,
+    collectedCash,
+    varianceReason,
   }) => {
     if (!isAuthenticated || activeUser.role !== 'cashier') return { ok: false, error: 'Sign in as Cashier to settle a waiter.' };
     if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
-    if (!Number.isInteger(returnedUnusedQuantity) || returnedUnusedQuantity < 0 || !Number.isFinite(collectedCash) || collectedCash < 0) {
-      return { ok: false, error: 'Enter a whole unused-bono quantity and a non-negative cash amount.' };
+    if (!Number.isFinite(collectedCash) || collectedCash < 0) {
+      return { ok: false, error: 'Enter a valid non-negative collected cash amount.' };
     }
     const waiter = db.users.find((user) => user.id === waiterId && user.active && user.role === 'waiter');
     if (!waiter) return { ok: false, error: 'Select an active waiter.' };
-    const entries = db.bonoHandoverEntries.filter((entry) => entry.cashierId === activeUser.id && entry.waiterId === waiterId);
-    const issues = entries.filter((entry) => entry.eventType === 'waiter_issue');
-    const previousSettlements = entries.filter((entry) => entry.eventType === 'settlement');
-    const outstandingQty = issues.reduce((sum, entry) => sum + entry.bonoQuantity, 0)
-      - previousSettlements.reduce((sum, entry) => sum + entry.bonoQuantity, 0);
-    const outstandingValue = issues.reduce((sum, entry) => sum + entry.bonoQuantity * entry.bonoValue, 0)
-      - previousSettlements.reduce((sum, entry) => sum + entry.bonoQuantity * entry.bonoValue, 0);
-    if (outstandingQty <= 0) return { ok: false, error: 'This waiter has no bonos to settle.' };
-    if (returnedUnusedQuantity > outstandingQty) return { ok: false, error: `Returned bonos cannot exceed ${outstandingQty} currently held.` };
-    const usedBonos = outstandingQty - returnedUnusedQuantity;
-    const bonoValue = round2(outstandingValue / outstandingQty);
-    const expectedCash = round2(usedBonos * bonoValue);
+
+    const heldByDenom = computeWaiterBonoStockByDenom(db.bonoHandoverEntries, activeUser.id, waiterId);
+    if (heldByDenom.size === 0) {
+      return { ok: false, error: 'This waiter has no bonos to settle.' };
+    }
+
+    const settlementLines: BonoDenominationLine[] = [];
+    for (const [denomValue, issuedQty] of Array.from(heldByDenom.entries())) {
+      let returnedQty = 0;
+      if (returnedByDenomination) {
+        const rawVal = returnedByDenomination[String(denomValue)];
+        returnedQty = rawVal === undefined ? 0 : Number(rawVal);
+      } else if (typeof returnedUnusedQuantity === 'number') {
+        if (heldByDenom.size === 1) {
+          returnedQty = returnedUnusedQuantity;
+        } else if (returnedUnusedQuantity === 0) {
+          returnedQty = 0;
+        } else {
+          return { ok: false, error: 'Specify returned unused quantity for each denomination.' };
+        }
+      }
+
+      if (!Number.isInteger(returnedQty) || returnedQty < 0) {
+        return {
+          ok: false,
+          error: `Returned quantity for ${denomValue} ETB bonos must be a non-negative whole number.`,
+        };
+      }
+      if (returnedQty > issuedQty) {
+        return {
+          ok: false,
+          error: `Returned ${denomValue} ETB bonos (${returnedQty}) cannot exceed ${issuedQty} issued.`,
+        };
+      }
+      const usedBonos = issuedQty - returnedQty;
+      const lineExpectedCash = round2(usedBonos * denomValue);
+      settlementLines.push({
+        bonoValue: denomValue,
+        quantity: issuedQty,
+        returnedUnusedQuantity: returnedQty,
+        usedBonos,
+        expectedCash: lineExpectedCash,
+      });
+    }
+
+    const totalIssued = settlementLines.reduce((sum, l) => sum + l.quantity, 0);
+    const totalReturned = settlementLines.reduce((sum, l) => sum + (l.returnedUnusedQuantity ?? 0), 0);
+    const totalUsed = settlementLines.reduce((sum, l) => sum + (l.usedBonos ?? 0), 0);
+    const totalExpectedCash = round2(
+      settlementLines.reduce((sum, l) => sum + (l.expectedCash ?? 0), 0)
+    );
+    const totalIssuedFace = round2(
+      settlementLines.reduce((sum, l) => sum + l.quantity * l.bonoValue, 0)
+    );
+    const weightedBonoValue = totalIssued > 0 ? round2(totalIssuedFace / totalIssued) : 0;
     const collected = round2(collectedCash);
-    const variance = round2(collected - expectedCash);
-    if (variance !== 0 && !varianceReason) return { ok: false, error: 'Choose a variance reason before settling.' };
+    const variance = round2(collected - totalExpectedCash);
+
+    if (variance !== 0 && !varianceReason) {
+      return { ok: false, error: 'Choose a variance reason before settling.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const entryId = sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    const txId =
+      collected > 0
+        ? sanitizeId(`tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+        : undefined;
+
+    const salesBreakdown = settlementLines
+      .filter((l) => (l.usedBonos ?? 0) > 0)
+      .map((l) => `${l.usedBonos}×${l.bonoValue}`)
+      .join(', ');
+    const returnedBreakdown = settlementLines
+      .filter((l) => (l.returnedUnusedQuantity ?? 0) > 0)
+      .map((l) => `${l.returnedUnusedQuantity}×${l.bonoValue}`)
+      .join(', ');
+
+    const settlementTx: FinancialTransaction | null =
+      collected > 0 && txId
+        ? {
+            id: txId,
+            date,
+            type: 'income',
+            category: 'Food Sales',
+            description: `Bono Settlement - ${waiter.name}${salesBreakdown ? ` (${salesBreakdown})` : ''}`.slice(0, 280),
+            amount: collected,
+            paymentMethod: 'Cash',
+            referenceNo: `BONO-${date.replace(/-/g, '')}-${entryId.slice(-4).toUpperCase()}`,
+            status: 'Approved',
+            recordedBy: activeUser.name,
+            approvedBy: activeUser.name,
+            createdAt: nowIso,
+          }
+        : null;
 
     const entry: BonoHandoverEntry = {
-      id: sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
-      date, eventType: 'settlement', status: 'Settled', cashierId: activeUser.id,
-      cashierName: activeUser.name, waiterId: waiter.id, waiterName: waiter.name,
-      bonoQuantity: outstandingQty, bonoValue, returnedUnusedQuantity,
-      usedBonos, expectedCash, collectedCash: collected, variance,
+      id: entryId,
+      date,
+      eventType: 'settlement',
+      status: 'Settled',
+      cashierId: activeUser.id,
+      cashierName: activeUser.name,
+      waiterId: waiter.id,
+      waiterName: waiter.name,
+      bonoQuantity: totalIssued,
+      bonoValue: weightedBonoValue,
+      denominations: settlementLines,
+      returnedUnusedQuantity: totalReturned,
+      usedBonos: totalUsed,
+      expectedCash: totalExpectedCash,
+      collectedCash: collected,
+      variance,
       varianceReason: variance === 0 ? undefined : varianceReason,
-      createdBy: activeUser.name, createdAt: new Date().toISOString(),
+      transactionId: txId,
+      createdBy: activeUser.name,
+      createdAt: nowIso,
     };
+
     const log = createAuditLog(
       'Cashier',
       'CREATE',
-      `${activeUser.name} settled waiter ${waiter.name}: issued ${outstandingQty}, returned ${returnedUnusedQuantity}, used ${usedBonos}; expected ${formatETB(expectedCash)}, collected ${formatETB(collected)}, variance ${formatETB(variance)}${varianceReason ? ` (${varianceReason})` : ''}.`
+      `${activeUser.name} settled waiter ${waiter.name}: used [${salesBreakdown || '0'}], returned [${returnedBreakdown || '0'}]; expected ${formatETB(totalExpectedCash)}, collected ${formatETB(collected)}, variance ${formatETB(variance)}${variance !== 0 && varianceReason ? ` (${varianceReason})` : ''}.`
     );
-    setDb((prev) => ({ ...prev, bonoHandoverEntries: [entry, ...prev.bonoHandoverEntries], auditLogs: [log, ...prev.auditLogs] }));
+
+    setDb((prev) => ({
+      ...prev,
+      bonoHandoverEntries: [entry, ...prev.bonoHandoverEntries],
+      transactions: settlementTx ? [settlementTx, ...prev.transactions] : prev.transactions,
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      const ops: Parameters<typeof fsWriteBundle>[0] = [
+        (batch) =>
+          batch.set(
+            doc(firestoreDb, 'bono_handover_entries', entry.id),
+            toBonoHandoverPayload(entry, workspaceOwnerUid, true)
+          ),
+        (batch) =>
+          batch.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+      ];
+      if (settlementTx) {
+        ops.push((batch) =>
+          batch.set(
+            doc(firestoreDb, 'transactions', settlementTx.id),
+            toTransactionPayload(settlementTx, workspaceOwnerUid, true)
+          )
+        );
+      }
+      persistFirestore(ops, `bono_handover_entries/${entry.id}`);
+    }
+    return { ok: true };
+  };
+
+  const replenishWaiterBonos: HotelContextValue['replenishWaiterBonos'] = ({
+    date,
+    waiterId,
+    paymentMethod,
+    isCredit,
+    creditParty,
+    voucherRef,
+    collectedAmount,
+    lines,
+    notes,
+  }) => {
+    if (!isAuthenticated || (activeUser.role !== 'cashier' && activeUser.role !== 'owner' && activeUser.role !== 'manager')) {
+      return { ok: false, error: 'Sign in as Cashier to replenish waiter bonos.' };
+    }
+    if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
+    const waiter = db.users.find((u) => u.id === waiterId && u.active && u.role === 'waiter');
+    if (!waiter) return { ok: false, error: 'Select an active waiter.' };
+
+    const normalizedLines = normalizeDenominationLines(lines);
+    if (normalizedLines.length === 0) {
+      return { ok: false, error: 'Select at least one bono denomination and quantity to replenish.' };
+    }
+    const faceValue = computeLinesFaceValue(normalizedLines);
+    const totalQty = normalizedLines.reduce((s, l) => s + l.quantity, 0);
+    const avgValue = totalQty > 0 ? round2(faceValue / totalQty) : 0;
+    const settledAmount = round2(
+      typeof collectedAmount === 'number' && collectedAmount > 0 ? collectedAmount : faceValue
+    );
+
+    const isTransferOrCredit = Boolean(isCredit) || paymentMethod !== 'Cash';
+    const eventType: BonoHandoverEntry['eventType'] = isTransferOrCredit
+      ? 'replenish_transfer_credit'
+      : 'replenish_cash';
+    if (isCredit && !creditParty?.trim()) {
+      return { ok: false, error: 'Approved Credit Party / Company name is required for Credit Replenishment.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const entryId = sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    const txId = sanitizeId(`tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    const denomText = formatDenominationSummary(normalizedLines);
+
+    const tx: FinancialTransaction = {
+      id: txId,
+      date,
+      type: 'income',
+      category: 'Food Sales',
+      description: isCredit
+        ? `Approved Credit Bono Replenishment - ${waiter.name} (${creditParty?.trim()}) [${denomText}]`.slice(0, 280)
+        : `${paymentMethod} Bono Replenishment - ${waiter.name}${voucherRef ? ` Ref:${voucherRef.trim()}` : ''} [${denomText}]`.slice(0, 280),
+      amount: settledAmount,
+      paymentMethod,
+      referenceNo:
+        voucherRef?.trim() || `REP-${date.replace(/-/g, '')}-${entryId.slice(-4).toUpperCase()}`,
+      status: 'Approved',
+      isCredit: Boolean(isCredit),
+      creditParty: isCredit ? creditParty?.trim() : undefined,
+      creditSettled: isCredit ? false : undefined,
+      recordedBy: activeUser.name,
+      approvedBy: activeUser.name,
+      createdAt: nowIso,
+    };
+
+    const entry: BonoHandoverEntry = {
+      id: entryId,
+      date,
+      eventType,
+      status: 'Replenished',
+      cashierId: activeUser.id,
+      cashierName: activeUser.name,
+      waiterId: waiter.id,
+      waiterName: waiter.name,
+      bonoQuantity: totalQty,
+      bonoValue: avgValue,
+      denominations: normalizedLines,
+      expectedCash: faceValue,
+      collectedCash: settledAmount,
+      variance: round2(settledAmount - faceValue),
+      paymentMethod,
+      creditParty: isCredit ? creditParty?.trim() : undefined,
+      voucherRef: voucherRef?.trim() || undefined,
+      notes: notes?.trim() || undefined,
+      transactionId: txId,
+      createdBy: activeUser.name,
+      createdAt: nowIso,
+    };
+
+    const log = createAuditLog(
+      'Cashier',
+      'TRANSFER',
+      `${activeUser.name} replenished ${denomText} (${formatETB(settledAmount)}) for ${waiter.name} via ${isCredit ? `Credit (${creditParty})` : paymentMethod}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bonoHandoverEntries: [entry, ...prev.bonoHandoverEntries],
+      transactions: [tx, ...prev.transactions],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
     if (workspaceOwnerUid) {
       persistFirestore(
         [
-          (batch) => batch.set(doc(firestoreDb, 'bono_handover_entries', entry.id), toBonoHandoverPayload(entry, workspaceOwnerUid, true)),
-          (batch) => batch.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'bono_handover_entries', entry.id),
+              toBonoHandoverPayload(entry, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'transactions', tx.id), toTransactionPayload(tx, workspaceOwnerUid, true)),
+          (b) => b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
         ],
         `bono_handover_entries/${entry.id}`
       );
     }
+
+    return { ok: true };
+  };
+
+  const rolloverWaiterBonos: HotelContextValue['rolloverWaiterBonos'] = ({
+    date,
+    fromWaiterId,
+    toWaiterId,
+    lines,
+    notes,
+  }) => {
+    if (!isAuthenticated || (activeUser.role !== 'cashier' && activeUser.role !== 'owner' && activeUser.role !== 'manager')) {
+      return { ok: false, error: 'Sign in as Cashier to execute a shift bono rollover.' };
+    }
+    if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
+    if (fromWaiterId === toWaiterId) {
+      return { ok: false, error: 'Select a different incoming shift waiter for rollover.' };
+    }
+    const fromWaiter = db.users.find((u) => u.id === fromWaiterId && u.active);
+    const toWaiter = db.users.find((u) => u.id === toWaiterId && u.active);
+    if (!fromWaiter || !toWaiter) {
+      return { ok: false, error: 'Both outgoing and incoming waiters must be active.' };
+    }
+
+    const normalizedLines = normalizeDenominationLines(lines);
+    if (normalizedLines.length === 0) {
+      return { ok: false, error: 'Enter at least one bono denomination to roll over.' };
+    }
+    const heldByDenom = computeWaiterBonoStockByDenom(db.bonoHandoverEntries, activeUser.id, fromWaiterId);
+    for (const l of normalizedLines) {
+      const avail = heldByDenom.get(l.bonoValue) ?? 0;
+      if (l.quantity > avail) {
+        return {
+          ok: false,
+          error: `${fromWaiter.name} holds only ${avail} × ${l.bonoValue} ETB bonos to roll over.`,
+        };
+      }
+    }
+
+    const faceValue = computeLinesFaceValue(normalizedLines);
+    const totalQty = normalizedLines.reduce((s, l) => s + l.quantity, 0);
+    const avgValue = totalQty > 0 ? round2(faceValue / totalQty) : 0;
+    const entryId = sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+
+    const entry: BonoHandoverEntry = {
+      id: entryId,
+      date,
+      eventType: 'shift_rollover',
+      status: 'Rolled Over',
+      cashierId: activeUser.id,
+      cashierName: activeUser.name,
+      waiterId: fromWaiter.id,
+      waiterName: fromWaiter.name,
+      targetWaiterId: toWaiter.id,
+      targetWaiterName: toWaiter.name,
+      bonoQuantity: totalQty,
+      bonoValue: avgValue,
+      denominations: normalizedLines,
+      expectedCash: faceValue,
+      notes: notes?.trim() || 'Unpaid table open order bono rollover',
+      createdBy: activeUser.name,
+      createdAt: new Date().toISOString(),
+    };
+
+    const log = createAuditLog(
+      'Cashier',
+      'TRANSFER',
+      `Shift Rollover: ${fromWaiter.name} transferred ${formatDenominationSummary(normalizedLines)} (${formatETB(faceValue)}) to ${toWaiter.name}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bonoHandoverEntries: [entry, ...prev.bonoHandoverEntries],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'bono_handover_entries', entry.id),
+              toBonoHandoverPayload(entry, workspaceOwnerUid, true)
+            ),
+          (b) => b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bono_handover_entries/${entry.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const recordDropBoxCount: HotelContextValue['recordDropBoxCount'] = ({
+    date,
+    station,
+    lines,
+    notes,
+  }) => {
+    if (
+      !isAuthenticated ||
+      !['owner', 'manager', 'audit', 'cashier', 'itadmin'].includes(activeUser.role)
+    ) {
+      return { ok: false, error: 'Only Administration, Owner, Manager, or Cashier can record Locked Drop Box counts.' };
+    }
+    const normalizedLines = normalizeDenominationLines(lines);
+    if (normalizedLines.length === 0) {
+      return { ok: false, error: 'Enter at least one bono denomination counted from the Locked Drop Box.' };
+    }
+    const faceValue = computeLinesFaceValue(normalizedLines);
+    const totalQty = normalizedLines.reduce((s, l) => s + l.quantity, 0);
+    const avgValue = totalQty > 0 ? round2(faceValue / totalQty) : 0;
+    const entryId = sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    const primaryCashier = db.users.find((u) => u.active && u.role === 'cashier') ?? activeUser;
+
+    const entry: BonoHandoverEntry = {
+      id: entryId,
+      date,
+      eventType: 'dropbox_count',
+      status: 'Verified',
+      cashierId: primaryCashier.id,
+      cashierName: primaryCashier.name,
+      bonoQuantity: totalQty,
+      bonoValue: avgValue,
+      denominations: normalizedLines,
+      expectedCash: faceValue,
+      collectedCash: faceValue,
+      station,
+      notes: notes?.trim() || `${station} Locked Drop Box Physical Count`,
+      createdBy: activeUser.name,
+      createdAt: new Date().toISOString(),
+    };
+
+    const log = createAuditLog(
+      'Audit',
+      'CREATE',
+      `Locked Drop Box Count [${station}]: ${formatDenominationSummary(normalizedLines)} (${formatETB(faceValue)}) counted by ${activeUser.name}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bonoHandoverEntries: [entry, ...prev.bonoHandoverEntries],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'bono_handover_entries', entry.id),
+              toBonoHandoverPayload(entry, workspaceOwnerUid, true)
+            ),
+          (b) => b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bono_handover_entries/${entry.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const recordBonoException: HotelContextValue['recordBonoException'] = ({
+    date,
+    exceptionType,
+    waiterId,
+    station,
+    amount,
+    lines,
+    notes,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!notes.trim()) return { ok: false, error: 'Exception notes / explanation are required.' };
+
+    const normalizedLines = lines && lines.length > 0 ? normalizeDenominationLines(lines) : [];
+    const totalQty = normalizedLines.reduce((s, l) => s + l.quantity, 0);
+    const faceValue =
+      typeof amount === 'number' && amount > 0
+        ? round2(amount)
+        : computeLinesFaceValue(normalizedLines);
+    const avgValue = totalQty > 0 ? round2(faceValue / totalQty) : faceValue;
+    const waiter = waiterId ? db.users.find((u) => u.id === waiterId) : undefined;
+    const primaryCashier = db.users.find((u) => u.active && u.role === 'cashier') ?? activeUser;
+    const entryId = sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+
+    const entry: BonoHandoverEntry = {
+      id: entryId,
+      date,
+      eventType: 'bono_exception',
+      status: 'Flagged',
+      cashierId: primaryCashier.id,
+      cashierName: primaryCashier.name,
+      waiterId: waiter?.id,
+      waiterName: waiter?.name,
+      bonoQuantity: totalQty,
+      bonoValue: avgValue,
+      denominations: normalizedLines.length > 0 ? normalizedLines : undefined,
+      expectedCash: faceValue,
+      variance: faceValue,
+      station,
+      exceptionType,
+      notes: notes.trim(),
+      createdBy: activeUser.name,
+      createdAt: new Date().toISOString(),
+    };
+
+    const log = createAuditLog(
+      'Audit',
+      'CREATE',
+      `Bono Exception [${exceptionType}]${station ? ` (${station})` : ''}${waiter ? ` — ${waiter.name}` : ''}: ${formatETB(faceValue)} · ${notes.trim()}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bonoHandoverEntries: [entry, ...prev.bonoHandoverEntries],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'bono_handover_entries', entry.id),
+              toBonoHandoverPayload(entry, workspaceOwnerUid, true)
+            ),
+          (b) => b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bono_handover_entries/${entry.id}`
+      );
+    }
+
     return { ok: true };
   };
 
@@ -5713,6 +6423,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (
       activeUser.role !== 'owner' &&
       activeUser.role !== 'itadmin' &&
+      activeUser.role !== 'audit' &&
       activeUser.role !== 'manager' &&
       activeUser.role !== 'finance'
     ) {
@@ -5839,6 +6550,56 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         `employees/${id}`
       );
     }
+  };
+
+  const deleteEmployee: HotelContextValue['deleteEmployee'] = (id) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    if (!permissions.canRunPayroll && !permissions.canApproveOwnerRequests) {
+      return { ok: false, error: 'Only Owner, Manager, or Finance can delete staff records.' };
+    }
+    const emp = db.employees.find((e) => e.id === id);
+    if (!emp) return { ok: false, error: 'Employee not found.' };
+
+    const hasActiveLoan = db.loans.some(
+      (l) => l.employeeId === id && l.status === 'Active' && l.remainingBalance > 0
+    );
+    if (hasActiveLoan) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? 'ያልተከፈለ ብድር ያለበትን ሰራተኛ መሰረዝ አይቻልም።'
+            : 'Cannot delete an employee with an active unpaid loan balance.',
+      };
+    }
+
+    const log = createAuditLog(
+      'Payroll',
+      'DELETE',
+      `Deleted employee ${emp.name} (${emp.employeeCode})`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      employees: prev.employees.filter((e) => e.id !== id),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) => b.delete(doc(firestoreDb, 'employees', sanitizeId(id))),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `employees/${id}`
+      );
+    }
+
+    return { ok: true };
   };
 
   const addStaffLoan: HotelContextValue['addStaffLoan'] = (payload) => {
@@ -6371,6 +7132,59 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { ok: true };
   };
 
+  const deleteSystemUser: HotelContextValue['deleteSystemUser'] = async (id) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not authenticated.' };
+    if (!permissions.canManageUsers) {
+      return { ok: false, error: 'Only Owner, Manager, or Administration can remove staff accounts.' };
+    }
+    const target = db.users.find((u) => u.id === id);
+    if (!target) return { ok: false, error: 'User not found.' };
+    if (target.role === 'owner' || target.id === activeUser.id) {
+      return { ok: false, error: 'Cannot delete the Owner or active session user.' };
+    }
+
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/auth/users/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!res.ok && res.status !== 404) {
+          const data = await res.json().catch(() => ({}));
+          return { ok: false, error: data.error || 'Failed to delete user.' };
+        }
+      } catch {
+        return { ok: false, error: 'Server error while deleting user.' };
+      }
+    }
+
+    const log = createAuditLog(
+      'System',
+      'DELETE',
+      `Removed system account ${target.name} (${target.role})`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      users: prev.users.filter((u) => u.id !== id),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (firebaseUser && workspaceOwnerUid) {
+      runAsyncFirestore(
+        fsWriteBundle(
+          [
+            (b) => b.delete(doc(firestoreDb, 'system_users', sanitizeId(id))),
+            (b) => b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+          ],
+          `system_users/${id}`
+        )
+      );
+    }
+
+    return { ok: true };
+  };
+
   const updateUserRole: HotelContextValue['updateUserRole'] = (id, role) => {
     void updateSystemUser(id, { role });
   };
@@ -6591,6 +7405,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         permissions,
         activeModule,
         setActiveModule,
+        headerTasks,
+        activeTaskId,
+        setActiveTaskId,
+        registerHeaderTasks,
         quickActionModal,
         setQuickActionModal,
         addInventoryItem,
@@ -6629,6 +7447,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         acceptBonoAllocation,
         issueWaiterBonos,
         settleWaiterBonos,
+        replenishWaiterBonos,
+        rolloverWaiterBonos,
+        recordDropBoxCount,
+        recordBonoException,
         submitFinanceToOwner,
         acknowledgeFinanceSubmission,
         approvePayrollRun,
@@ -6639,6 +7461,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         unlockDay,
         addEmployee,
         updateEmployeeStatus,
+        deleteEmployee,
         addStaffLoan,
         recordLoanRepayment,
         finalizePayrollRun,
@@ -6647,6 +7470,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deleteTransaction,
         addSystemUser,
         updateSystemUser,
+        deleteSystemUser,
         updateUserRole,
         restoreBackup,
         wipeTestData,

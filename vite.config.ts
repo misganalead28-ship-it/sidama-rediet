@@ -25,8 +25,8 @@ export default defineConfig(() => {
           short_name: 'RedietHotel',
           description:
             'Sidama Rediet Hotel (ሲዳማ ረድኤት ሆቴል) — Storekeeper, Bar, Kitchen, Cashier, Finance & Owner Management',
-          theme_color: '#0f172a',
-          background_color: '#0f172a',
+          theme_color: '#ffffff',
+          background_color: '#ffffff',
           display: 'standalone',
           orientation: 'any',
           scope: '/',

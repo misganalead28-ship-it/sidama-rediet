@@ -17,7 +17,7 @@ export const PrintHeader: React.FC<PrintHeaderProps> = ({ reportTitle, reportSub
     <div className="hidden print-only mb-6 border-b-2 border-slate-900 pb-4">
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-16 h-12 rounded bg-slate-900 overflow-hidden flex items-center justify-center shrink-0">
+          <div className="w-16 h-12 rounded bg-amber-50 border border-amber-200 overflow-hidden flex items-center justify-center shrink-0">
             <img
               src={BRAND_LOGO_URL}
               alt="Sidama Rediet Hotel"

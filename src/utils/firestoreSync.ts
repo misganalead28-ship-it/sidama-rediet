@@ -495,6 +495,25 @@ export function toKitchenBonoPayload(k: KitchenBonoOrder, ownerUid: string, isCr
 }
 
 export function toBonoHandoverPayload(entry: BonoHandoverEntry, ownerUid: string, isCreate = true) {
+  const sanitizedDenoms = Array.isArray(entry.denominations)
+    ? entry.denominations.slice(0, 30).map((line) =>
+        stripUndefined({
+          bonoValue: Math.max(0, Number(line.bonoValue) || 0),
+          quantity: Math.max(0, Math.floor(Number(line.quantity) || 0)),
+          returnedUnusedQuantity:
+            typeof line.returnedUnusedQuantity === 'number'
+              ? Math.max(0, Math.floor(line.returnedUnusedQuantity))
+              : undefined,
+          usedBonos:
+            typeof line.usedBonos === 'number'
+              ? Math.max(0, Math.floor(line.usedBonos))
+              : undefined,
+          expectedCash:
+            typeof line.expectedCash === 'number' ? line.expectedCash : undefined,
+        })
+      )
+    : undefined;
+
   return stripUndefined({
     id: sanitizeId(entry.id),
     ownerUid: sanitizeId(ownerUid),
@@ -506,8 +525,11 @@ export function toBonoHandoverPayload(entry: BonoHandoverEntry, ownerUid: string
     cashierEmail: entry.cashierEmail ? normalizeEmail(entry.cashierEmail) : undefined,
     waiterId: entry.waiterId ? sanitizeId(entry.waiterId) : undefined,
     waiterName: entry.waiterName ? clip(entry.waiterName, LIMITS.NAME) : undefined,
+    targetWaiterId: entry.targetWaiterId ? sanitizeId(entry.targetWaiterId) : undefined,
+    targetWaiterName: entry.targetWaiterName ? clip(entry.targetWaiterName, LIMITS.NAME) : undefined,
     bonoQuantity: Math.max(0, Math.floor(Number(entry.bonoQuantity) || 0)),
     bonoValue: Math.max(0, Number(entry.bonoValue) || 0),
+    denominations: sanitizedDenoms && sanitizedDenoms.length > 0 ? sanitizedDenoms : undefined,
     startingCash: typeof entry.startingCash === 'number' ? Math.max(0, entry.startingCash) : undefined,
     returnedUnusedQuantity:
       typeof entry.returnedUnusedQuantity === 'number' ? Math.max(0, entry.returnedUnusedQuantity) : undefined,
@@ -516,6 +538,13 @@ export function toBonoHandoverPayload(entry: BonoHandoverEntry, ownerUid: string
     collectedCash: typeof entry.collectedCash === 'number' ? Math.max(0, entry.collectedCash) : undefined,
     variance: typeof entry.variance === 'number' ? entry.variance : undefined,
     varianceReason: entry.varianceReason,
+    paymentMethod: entry.paymentMethod,
+    creditParty: entry.creditParty ? clip(entry.creditParty, LIMITS.NAME) : undefined,
+    voucherRef: entry.voucherRef ? clip(entry.voucherRef, 80) : undefined,
+    station: entry.station,
+    exceptionType: entry.exceptionType,
+    notes: entry.notes ? clip(entry.notes, LIMITS.NOTES) : undefined,
+    transactionId: entry.transactionId ? sanitizeId(entry.transactionId) : undefined,
     createdBy: clip(entry.createdBy, LIMITS.NAME, 'Staff'),
     acceptedBy: entry.acceptedBy ? clip(entry.acceptedBy, LIMITS.NAME) : undefined,
     acceptedAt: entry.acceptedAt,

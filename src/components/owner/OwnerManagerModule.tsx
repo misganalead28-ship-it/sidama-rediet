@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -6,14 +6,13 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
-  Crown,
   Edit3,
   Eye,
   EyeOff,
   FileCheck2,
-  KeyRound,
   PackagePlus,
   Search,
+  ShieldCheck,
   Trash2,
   UserPlus,
   Users,
@@ -21,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useHotel } from '../../context/HotelContext';
 import { Employee, PaymentMethod, UserRole } from '../../types/hotel';
+import { computeThreeWayAuditSummary } from '../../utils/bonoUtils';
 import {
   formatDisplayDate,
   formatETB,
@@ -33,7 +33,6 @@ import { PrintHeader } from '../common/PrintHeader';
 import { TableExportBar } from '../common/TableExportBar';
 import { BonoHandoverPanel } from '../common/BonoHandoverPanel';
 
-type OwnerViewMode = 'operations' | 'complete_info';
 type PeriodGranularity = 'day' | 'month' | 'year';
 type InfoDomain =
   | 'all'
@@ -64,6 +63,10 @@ export const OwnerManagerModule: React.FC = () => {
     language,
     calendarMode,
     permissions,
+    activeUser,
+    registerHeaderTasks,
+    activeTaskId,
+    setActiveTaskId,
     createStorePurchase,
     confirmStoreReconciliation,
     fulfillRequisition,
@@ -72,15 +75,13 @@ export const OwnerManagerModule: React.FC = () => {
     acknowledgeFinanceSubmission,
     updateSystemUser,
     addSystemUser,
+    deleteSystemUser,
     addEmployee,
     updateEmployeeStatus,
     deleteEmployee,
   } = useHotel();
 
   const todayISO = getTodayISO();
-
-  // Top-level Owner Mode Switch: Daily Operations vs Complete Info Center (LOV)
-  const [ownerMode, setOwnerMode] = useState<OwnerViewMode>('operations');
 
   // Complete Info Center LOV State (Day / Month / Year + Domain)
   const [granularity, setGranularity] = useState<PeriodGranularity>('day');
@@ -101,8 +102,8 @@ export const OwnerManagerModule: React.FC = () => {
   const [showStockMonitor, setShowStockMonitor] = useState(false);
   const [stockSearch, setStockSearch] = useState('');
   const [showPurchaseHistory, setShowPurchaseHistory] = useState(false);
-  const [showStaffCenterModal, setShowStaffCenterModal] = useState(false);
   const [staffCenterTab, setStaffCenterTab] = useState<'passwords' | 'employees'>('passwords');
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editUsername, setEditUsername] = useState('hotel');
   const [editPassword, setEditPassword] = useState('');
@@ -153,6 +154,72 @@ export const OwnerManagerModule: React.FC = () => {
     () => db.financeSubmissions.filter((f) => f.status === 'Submitted to Owner'),
     [db.financeSubmissions]
   );
+
+  const pendingPurchasesCount = useMemo(
+    () => db.storePurchases.filter((p) => p.status === 'Pending Store Receipt').length,
+    [db.storePurchases]
+  );
+
+  const threeWayToday = useMemo(
+    () =>
+      computeThreeWayAuditSummary({
+        date: todayISO,
+        bonoHandoverEntries: db.bonoHandoverEntries,
+        barSales: db.barSales,
+        kitchenBonos: db.kitchenBonos,
+        transactions: db.transactions,
+      }),
+    [todayISO, db.bonoHandoverEntries, db.barSales, db.kitchenBonos, db.transactions]
+  );
+
+  const pendingApprovalsCount =
+    pendingReconciliations.length + pendingOwnerReqs.length + pendingFinanceSubs.length;
+
+  useEffect(() => {
+    const tasks = [
+      {
+        id: 'stock_in',
+        label: language === 'am' ? 'ዕቃ ማስገባት (Stock-In)' : 'Stock-In & Purchases',
+        badge: pendingPurchasesCount > 0 ? pendingPurchasesCount : undefined,
+      },
+      {
+        id: 'issue_bono',
+        label: language === 'am' ? 'የቦኖ ፍሎት መስጠት' : 'Issue Bono Float',
+      },
+      {
+        id: 'audit_reconcile',
+        label: language === 'am' ? 'ማረጋገጫ እና ርክክብ' : 'Approvals & Reconciliations',
+        badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
+      },
+      {
+        id: 'payroll',
+        label: language === 'am' ? 'ደሞዝ ማጽደቅ' : 'Approve Payroll',
+        badge: pendingPayrolls.length > 0 ? pendingPayrolls.length : undefined,
+      },
+      {
+        id: 'complete_info',
+        label: language === 'am' ? 'የተሟላ መረጃ (ቀን/ወር/ዓመት)' : 'Complete Info (Day/Month/Year)',
+      },
+      ...(permissions.canManageUsers
+        ? [
+            {
+              id: 'staff_passwords',
+              label: language === 'am' ? 'ሰራተኞች እና ይለፍ ቃል' : 'Staff, Roles & Passwords',
+            },
+          ]
+        : []),
+    ];
+    registerHeaderTasks('owner_manager', tasks, 'stock_in');
+  }, [
+    registerHeaderTasks,
+    language,
+    pendingPurchasesCount,
+    pendingApprovalsCount,
+    pendingPayrolls.length,
+    permissions.canManageUsers,
+  ]);
+
+  const currentTask = activeTaskId || 'stock_in';
 
   const stockMonitorRows = useMemo(() => {
     const inMap = new Map<string, number>();
@@ -465,115 +532,22 @@ export const OwnerManagerModule: React.FC = () => {
     <div className="space-y-6">
       <PrintHeader
         reportTitle={
-          ownerMode === 'complete_info'
+          currentTask === 'complete_info'
             ? 'Sidama Rediet Hotel — Owner Complete Information Report'
             : 'Sidama Rediet Hotel — Owner & Manager Operations'
         }
         reportSubtitle={
-          ownerMode === 'complete_info'
+          currentTask === 'complete_info'
             ? `${granularity.toUpperCase()}: ${selectedPeriodLabel}`
             : `As of ${formatDisplayDate(todayISO, calendarMode, language)}`
         }
       />
 
-      {/* Header */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
-        <div className="h-1 bg-amber-500" />
-        <div className="p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
-                <Crown className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold text-slate-950">
-                  {language === 'am' ? 'ባለቤት / ማኔጀር (Owner / Manager)' : 'Owner / Manager'}
-                </h1>
-                <p className="text-xs text-slate-500">
-                  {language === 'am'
-                    ? 'ወደ ስቶር ዕቃ ማስገባት፣ ሂሳብ መተሳሰብ፣ ደሞዝ ማጽደቅ እና የተሟላ መረጃ በቀናት/በወር/በዓመት መመልከት'
-                    : 'Stock-In purchases, reconciliation, payroll approval & complete reports by Day / Month / Year (LOV)'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowStockMonitor(true)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Boxes className="w-4 h-4 text-amber-400" />
-                <span>{language === 'am' ? 'የስቶር ስቶክ ክትትል' : 'Monitor Store Stock'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPurchaseHistory((v) => !v)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {showPurchaseHistory ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                <span>{language === 'am' ? 'የግዢ ዝርዝር' : 'Purchase History'}</span>
-              </button>
-              {permissions.canManageUsers && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStaffModalFeedback(null);
-                    setEditingUserId(null);
-                    setShowStaffCenterModal(true);
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-amber-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  <span>
-                    {language === 'am' ? 'የይለፍ ቃል እና ሰራተኞች' : 'Role Passwords & Staff'}
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Primary Owner View Switch */}
-          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() => setOwnerMode('operations')}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                ownerMode === 'operations'
-                  ? 'bg-slate-900 text-amber-400 border-slate-900'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <PackagePlus className="w-4 h-4" />
-              <span>
-                {language === 'am' ? 'ዕለታዊ አስተዳደር እና ፈቃድ' : 'Owner Operations & Approvals'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setOwnerMode('complete_info')}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                ownerMode === 'complete_info'
-                  ? 'bg-slate-900 text-amber-400 border-slate-900'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4" />
-              <span>
-                {language === 'am'
-                  ? 'የተሟላ መረጃ (በቀናት / በወር / በዓመት - LOV)'
-                  : 'Complete Information Center (Day / Month / Year LOV)'}
-              </span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       {feedback && (
         <div
           className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 no-print ${
             feedback.ok
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              ? 'bg-[#ECFDF5] border-emerald-200 text-[#2E5A3D]'
               : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}
         >
@@ -585,25 +559,53 @@ export const OwnerManagerModule: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* VIEW 1: OWNER OPERATIONS & APPROVALS                                */}
+      {/* TASK 1: STOCK-IN & PURCHASES                                        */}
       {/* =================================================================== */}
-      {ownerMode === 'operations' && (
-        <>
-          <BonoHandoverPanel mode="owner" />
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Card 1: Stock-In Purchase to Store (LOV + Action Button) */}
-            <form
-              onSubmit={handleStockInPurchase}
-              className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
-            >
-              <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
-                <PackagePlus className="w-5 h-5 text-amber-600" />
-                <h2 className="text-base font-bold text-slate-950">
-                  {language === 'am'
-                    ? 'ወደ ስቶር ዕቃ ማስገባት (Stock-In)'
-                    : 'Stock-In Purchase to Store'}
-                </h2>
-              </div>
+      {currentTask === 'stock_in' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-amber-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
+            <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900">
+              <PackagePlus className="w-5 h-5 text-[#D97706]" />
+              <span>
+                {language === 'am'
+                  ? 'ወደ ስቶር ዕቃ ማስገባት እና የስቶክ ክትትል'
+                  : 'Stock-In Purchases & Store Monitor'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowStockMonitor(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Boxes className="w-4 h-4" />
+                <span>{language === 'am' ? 'የስቶር ስቶክ ክትትል' : 'Monitor Store Stock'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPurchaseHistory((v) => !v)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-amber-200 hover:bg-amber-50 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {showPurchaseHistory ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                <span>
+                  {language === 'am' ? 'የግዢ ዝርዝር' : 'Purchase History'} ({db.storePurchases.length})
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleStockInPurchase}
+            className="bg-white border border-amber-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] max-w-3xl"
+          >
+            <div className="flex items-center gap-2.5 pb-3 border-b border-amber-100">
+              <PackagePlus className="w-5 h-5 text-[#D97706]" />
+              <h2 className="text-base font-bold text-slate-900">
+                {language === 'am'
+                  ? 'ወደ ስቶር ዕቃ ማስገባት (Stock-In)'
+                  : 'Stock-In Purchase to Store'}
+              </h2>
+            </div>
 
               <div className="space-y-3 text-xs">
                 <div>
@@ -694,7 +696,7 @@ export const OwnerManagerModule: React.FC = () => {
                       type="checkbox"
                       checked={postExpense}
                       onChange={(e) => setPostExpense(e.target.checked)}
-                      className="rounded border-slate-300 text-slate-900 focus:ring-amber-500"
+                      className="rounded border-slate-300 text-[#D97706] focus:ring-amber-500"
                     />
                     <span>{language === 'am' ? 'ወደ ወጪ መዝግብ' : 'Record Expense in Finance'}</span>
                   </label>
@@ -709,7 +711,7 @@ export const OwnerManagerModule: React.FC = () => {
                         onClick={() => setPaymentMethod(pm)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
                           paymentMethod === pm
-                            ? 'bg-slate-900 text-amber-400 border-slate-900'
+                            ? 'bg-amber-50 text-amber-900 border-[#D97706]'
                             : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                         }`}
                       >
@@ -721,16 +723,184 @@ export const OwnerManagerModule: React.FC = () => {
 
                 <button
                   type="submit"
-                  className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold rounded-xl transition-colors cursor-pointer"
+                  className="w-full py-3 bg-[#D97706] hover:bg-amber-700 text-white text-sm font-bold rounded-xl transition-colors cursor-pointer"
                 >
                   {language === 'am' ? 'ግዢውን ለስቶር ኪፐር ላክ' : 'Confirm Purchase & Send to Store'}
                 </button>
               </div>
             </form>
 
-            {/* Card 2: Approvals & Reconciliations */}
-            <div className="space-y-4">
-              {/* Storekeeper Reconciliation */}
+          {showPurchaseHistory && (
+            <div className="bg-white border border-amber-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-amber-100 bg-amber-50/70 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-900">
+                  {language === 'am' ? 'ወደ ስቶር የተላኩ ግዢዎች' : 'Store Purchase Orders'}
+                </span>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `store-purchases-${todayISO}`,
+                      ['Date', 'Item', 'Quantity', 'Unit', 'Total Cost (ETB)', 'Supplier', 'Status'],
+                      db.storePurchases.map((p) => [
+                        p.date,
+                        p.itemName,
+                        p.quantity,
+                        p.unit,
+                        p.totalCost,
+                        p.supplierName,
+                        p.status,
+                      ])
+                    )
+                  }
+                />
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Item</th>
+                      <th className="py-2.5 px-4 text-right">Qty</th>
+                      <th className="py-2.5 px-4 text-right">Total (ETB)</th>
+                      <th className="py-2.5 px-4">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {db.storePurchases.map((p) => (
+                      <tr key={p.id}>
+                        <td className="py-2.5 px-4 tabular-nums">
+                          {formatDisplayDate(p.date, calendarMode, language)}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold text-slate-900">{p.itemName}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                          {p.quantity} {p.unit}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
+                          {formatETB(p.totalCost)}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold">
+                          <span
+                            className={
+                              p.status === 'Received' ? 'text-[#2E5A3D]' : 'text-[#D97706]'
+                            }
+                          >
+                            {p.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TASK 2: ISSUE BONO FLOAT (OWNER -> CASHIER)                         */}
+      {/* =================================================================== */}
+      {currentTask === 'issue_bono' && <BonoHandoverPanel mode="owner" />}
+
+      {/* =================================================================== */}
+      {/* TASK 3: APPROVALS, RECONCILIATIONS & 3-WAY AUDIT SNAPSHOT          */}
+      {/* =================================================================== */}
+      {currentTask === 'audit_reconcile' && (
+        <div className="space-y-5">
+          {/* Today's Drop Box & 3-Way Audit Snapshot */}
+          <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-amber-100">
+              <div className="flex items-center gap-2.5">
+                <ShieldCheck className="w-5 h-5 text-[#D97706]" />
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {language === 'am'
+                      ? 'የዛሬ የቦኖ ሣጥን እና ባለ 3-መንገድ ኦዲት ማጠቃለያ'
+                      : "Today's Drop Box & 3-Way Audit Snapshot"}
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    {language === 'am'
+                      ? 'የካሸር ገቢ = የድሮፕ ቦክስ ቆጠራ = የባር፣ ኪችን እና ጀበና ቡና ዕቃ'
+                      : 'Cashier Collected Revenue vs Locked Drop Box Physical Count vs Bar/Kitchen/Jebena Issued Goods'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTaskId('complete_info')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#2E5A3D] bg-[#ECFDF5] hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>{language === 'am' ? 'ሙሉ ዘገባ እይ' : 'Open Full Reports'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-emerald-200">
+                <div className="text-[11px] font-semibold text-[#2E5A3D] uppercase">
+                  {language === 'am' ? '1. የካሸር ገቢ' : '1. Cashier Revenue'}
+                </div>
+                <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                  {formatETB(threeWayToday.cashierTotalRevenue)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                  Replenish {formatETB(threeWayToday.cashReplenishTotal + threeWayToday.transferCreditReplenishTotal, false)}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200">
+                <div className="text-[11px] font-semibold text-[#D97706] uppercase">
+                  {language === 'am' ? '2. የድሮፕ ቦክስ ቆጠራ' : '2. Drop Box Physical'}
+                </div>
+                <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                  {formatETB(threeWayToday.dropBoxPhysicalTotal)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                  Bar {formatETB(threeWayToday.dropBoxByStation.Bar, false)} · Kit {formatETB(threeWayToday.dropBoxByStation.Kitchen, false)}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[11px] font-semibold text-slate-600 uppercase">
+                  {language === 'am' ? '3. የተሰጡ ዕቃዎች' : '3. Issued Goods'}
+                </div>
+                <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                  {formatETB(threeWayToday.issuedGoodsTotal)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                  Jebena {formatETB(threeWayToday.issuedByStation['Jebena Buna'], false)}
+                </div>
+              </div>
+              <div
+                className={`p-3.5 rounded-xl border ${
+                  threeWayToday.isBalanced
+                    ? 'bg-[#ECFDF5] border-emerald-200'
+                    : 'bg-rose-50 border-rose-200'
+                }`}
+              >
+                <div className="text-[11px] font-semibold uppercase text-slate-700">
+                  {language === 'am' ? 'ሚዛን እና ልዩነት' : '3-Way Status'}
+                </div>
+                <div
+                  className={`mt-1 text-sm font-bold ${
+                    threeWayToday.isBalanced ? 'text-[#2E5A3D]' : 'text-rose-700'
+                  }`}
+                >
+                  {threeWayToday.isBalanced
+                    ? language === 'am'
+                      ? 'ሚዛኑ ትክክል ነው'
+                      : 'Balanced (0 Variance)'
+                    : language === 'am'
+                    ? `ልዩነት: ${formatETB(threeWayToday.discrepancyRevenueVsDropBox)}`
+                    : `Variance: ${formatETB(threeWayToday.discrepancyRevenueVsDropBox)}`}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                  Exceptions: {threeWayToday.exceptionCount}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Storekeeper Reconciliation */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <div className="flex items-center gap-2">
@@ -840,7 +1010,7 @@ export const OwnerManagerModule: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => fulfillRequisition(req.id)}
-                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold rounded-lg cursor-pointer"
+                            className="px-3 py-1.5 bg-[#4D7C5B] hover:bg-[#3d6349] text-white font-bold rounded-lg cursor-pointer"
                           >
                             {language === 'am' ? 'ፍቀድ' : 'Approve'}
                           </button>
@@ -858,78 +1028,16 @@ export const OwnerManagerModule: React.FC = () => {
                 )}
               </div>
 
-              {/* Payroll Approval */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                  <div className="flex items-center gap-2">
-                    <FileCheck2 className="w-5 h-5 text-emerald-700" />
-                    <h2 className="text-sm font-bold text-slate-950">
-                      {language === 'am' ? 'የሰራተኞችን ደሞዝ መፍቀድ (Payroll)' : 'Staff Payroll Approval'}
-                    </h2>
-                  </div>
-                  <span className="text-xs font-mono font-bold text-slate-500 tabular-nums">
-                    {pendingPayrolls.length}
-                  </span>
-                </div>
-
-                {pendingPayrolls.length === 0 ? (
-                  <div className="flex items-center gap-2 text-xs text-emerald-700 py-2">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>
-                      {language === 'am'
-                        ? 'ሁሉም የቀረቡ ደሞዞች ጸድቀዋል።'
-                        : 'All submitted payroll runs are approved.'}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {pendingPayrolls.map((run) => (
-                      <div
-                        key={run.id}
-                        className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                      >
-                        <div className="text-xs space-y-0.5">
-                          <div className="font-bold text-slate-950">
-                            {run.monthLabel} · {run.lines.length} Staff
-                          </div>
-                          <div className="text-slate-600 tabular-nums">
-                            Gross {formatETB(run.totalGross)} · Net Pay{' '}
-                            <strong className="text-emerald-800">{formatETB(run.totalNetPay)}</strong>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const r = approvePayrollRun(run.id);
-                            setFeedback({
-                              ok: r.ok,
-                              text: r.ok
-                                ? language === 'am'
-                                  ? `የ${run.monthLabel} ደሞዝ ጸድቋል።`
-                                  : `Payroll for ${run.monthLabel} approved.`
-                                : r.error ?? 'Error',
-                            });
-                          }}
-                          className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0"
-                        >
-                          {language === 'am' ? 'ደሞዙን ፍቀድ' : 'Approve Payroll'}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
               {/* Finance -> Owner Submissions */}
               {pendingFinanceSubs.length > 0 && (
-                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-                  <div className="text-sm font-bold text-slate-950">
+                <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                  <div className="text-sm font-bold text-slate-900">
                     {language === 'am' ? 'ከፋይናንስ የቀረበ ርክክብ' : 'Finance Submissions to Owner'}
                   </div>
                   {pendingFinanceSubs.map((sub) => (
                     <div
                       key={sub.id}
-                      className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                      className="p-3 rounded-lg bg-amber-50/50 border border-amber-200 flex items-center justify-between gap-3 text-xs"
                     >
                       <div className="tabular-nums">
                         <div className="font-bold text-slate-900">{sub.periodLabel}</div>
@@ -941,7 +1049,7 @@ export const OwnerManagerModule: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => acknowledgeFinanceSubmission(sub.id)}
-                        className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold rounded-lg cursor-pointer shrink-0"
+                        className="px-3.5 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer shrink-0"
                       >
                         {language === 'am' ? 'ተረክቤያለሁ' : 'Acknowledge'}
                       </button>
@@ -951,79 +1059,78 @@ export const OwnerManagerModule: React.FC = () => {
               )}
             </div>
           </div>
-
-          {/* On-Demand Purchase History Toggle */}
-          {showPurchaseHistory && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-sm font-bold text-slate-900">
-                  {language === 'am' ? 'ወደ ስቶር የተላኩ ግዢዎች' : 'Store Purchase Orders'}
-                </span>
-                <TableExportBar
-                  onExportCsv={() =>
-                    exportToCSV(
-                      `store-purchases-${todayISO}`,
-                      ['Date', 'Item', 'Quantity', 'Unit', 'Total Cost (ETB)', 'Supplier', 'Status'],
-                      db.storePurchases.map((p) => [
-                        p.date,
-                        p.itemName,
-                        p.quantity,
-                        p.unit,
-                        p.totalCost,
-                        p.supplierName,
-                        p.status,
-                      ])
-                    )
-                  }
-                />
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
-                      <th className="py-2.5 px-4">Date</th>
-                      <th className="py-2.5 px-4">Item</th>
-                      <th className="py-2.5 px-4 text-right">Qty</th>
-                      <th className="py-2.5 px-4 text-right">Total (ETB)</th>
-                      <th className="py-2.5 px-4">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {db.storePurchases.map((p) => (
-                      <tr key={p.id}>
-                        <td className="py-2.5 px-4 tabular-nums">
-                          {formatDisplayDate(p.date, calendarMode, language)}
-                        </td>
-                        <td className="py-2.5 px-4 font-semibold text-slate-900">{p.itemName}</td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                          {p.quantity} {p.unit}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
-                          {formatETB(p.totalCost)}
-                        </td>
-                        <td className="py-2.5 px-4 font-semibold">
-                          <span
-                            className={
-                              p.status === 'Received' ? 'text-emerald-700' : 'text-amber-700'
-                            }
-                          >
-                            {p.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </>
       )}
 
       {/* =================================================================== */}
-      {/* VIEW 2: OWNER COMPLETE INFORMATION CENTER (BY DAY / MONTH / YEAR LOV) */}
+      {/* TASK 4: APPROVE PAYROLL                                             */}
       {/* =================================================================== */}
-      {ownerMode === 'complete_info' && (
+      {currentTask === 'payroll' && (
+        <div className="bg-white border border-amber-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="flex items-center justify-between pb-3 border-b border-amber-100">
+            <div className="flex items-center gap-2.5">
+              <FileCheck2 className="w-5 h-5 text-[#4D7C5B]" />
+              <h2 className="text-base font-bold text-slate-900">
+                {language === 'am' ? 'የሰራተኞችን ደሞዝ መፍቀድ (Payroll)' : 'Staff Payroll Approval'}
+              </h2>
+            </div>
+            <span className="text-xs font-mono font-bold text-slate-500 tabular-nums">
+              {pendingPayrolls.length} {language === 'am' ? 'በመጠባበቅ ላይ' : 'pending'}
+            </span>
+          </div>
+
+          {pendingPayrolls.length === 0 ? (
+            <div className="flex items-center gap-2 text-xs text-[#2E5A3D] bg-[#ECFDF5] border border-emerald-200 rounded-xl p-4">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>
+                {language === 'am'
+                  ? 'ሁሉም የቀረቡ ደሞዞች ጸድቀዋል።'
+                  : 'All submitted payroll runs are approved.'}
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {pendingPayrolls.map((run) => (
+                <div
+                  key={run.id}
+                  className="p-4 rounded-xl bg-amber-50/50 border border-amber-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                >
+                  <div className="text-xs space-y-1">
+                    <div className="text-sm font-bold text-slate-900">
+                      {run.monthLabel} · {run.lines.length} Staff
+                    </div>
+                    <div className="text-slate-600 tabular-nums">
+                      Gross {formatETB(run.totalGross)} · Net Pay{' '}
+                      <strong className="text-[#2E5A3D]">{formatETB(run.totalNetPay)}</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const r = approvePayrollRun(run.id);
+                      setFeedback({
+                        ok: r.ok,
+                        text: r.ok
+                          ? language === 'am'
+                            ? `የ${run.monthLabel} ደሞዝ ጸድቋል።`
+                            : `Payroll for ${run.monthLabel} approved.`
+                          : r.error ?? 'Error',
+                      });
+                    }}
+                    className="px-4 py-2.5 bg-[#4D7C5B] hover:bg-[#3d6349] text-white text-xs font-bold rounded-lg cursor-pointer shrink-0"
+                  >
+                    {language === 'am' ? 'ደሞዙን ፍቀድ' : 'Approve Payroll'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TASK 5: COMPLETE INFORMATION CENTER (BY DAY / MONTH / YEAR LOV)     */}
+      {/* =================================================================== */}
+      {currentTask === 'complete_info' && (
         <div className="space-y-6">
           {/* Period Granularity & LOV Selection Bar */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4 no-print">
@@ -1066,8 +1173,8 @@ export const OwnerManagerModule: React.FC = () => {
                       onClick={() => handleGranularityChange(g.id)}
                       className={`py-2.5 px-3 rounded-lg font-bold border cursor-pointer whitespace-nowrap transition-colors ${
                         granularity === g.id
-                          ? 'bg-slate-900 text-amber-400 border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          ? 'bg-[#D97706] text-white border-[#D97706]'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
                       }`}
                     >
                       {language === 'am' ? g.am : g.en}
@@ -2211,11 +2318,11 @@ export const OwnerManagerModule: React.FC = () => {
 
       {/* On-Demand Store Stock Monitoring Modal */}
       {showStockMonitor && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 bg-amber-50/80 text-slate-900 border-b border-amber-200 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <Boxes className="w-5 h-5 text-amber-400" />
+                <Boxes className="w-5 h-5 text-[#D97706]" />
                 <h2 className="text-base font-bold">
                   {language === 'am'
                     ? 'የስቶር ስቶክ ገቢ፣ ወጪ እና ቀሪ (Store Stock Monitor)'
@@ -2225,7 +2332,7 @@ export const OwnerManagerModule: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowStockMonitor(false)}
-                className="p-1.5 text-slate-300 hover:text-white rounded-lg cursor-pointer"
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2298,36 +2405,29 @@ export const OwnerManagerModule: React.FC = () => {
         </div>
       )}
 
-      {/* Owner In-Module Role Passwords & Employee Register/Delete Center */}
-      {showStaffCenterModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Users className="w-5 h-5 text-amber-400" />
-                <h2 className="text-base font-bold">
-                  {language === 'am'
-                    ? 'የሚና ይለፍ ቃል / PIN እና የሰራተኛ መመዝገቢያ'
-                    : 'Role Passwords / PINs & Staff Directory'}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowStaffCenterModal(false)}
-                className="p-1.5 text-slate-300 hover:text-white rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      {/* =================================================================== */}
+      {/* TASK 6: STAFF, ROLES & PASSWORDS (INLINE WORKSPACE)                 */}
+      {/* =================================================================== */}
+      {currentTask === 'staff_passwords' && permissions.canManageUsers && (
+        <div className="bg-white border border-amber-200 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden no-print">
+          <div className="px-6 py-4 bg-amber-50/80 text-slate-900 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Users className="w-5 h-5 text-[#D97706]" />
+              <h2 className="text-base font-bold">
+                {language === 'am'
+                  ? 'የሚና ይለፍ ቃል / PIN እና የሰራተኛ መመዝገቢያ'
+                  : 'Role Passwords / PINs & Staff Directory'}
+              </h2>
             </div>
 
-            <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => setStaffCenterTab('passwords')}
                 className={`px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
                   staffCenterTab === 'passwords'
-                    ? 'bg-slate-900 text-amber-400 border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-300'
+                    ? 'bg-[#D97706] text-white border-[#D97706]'
+                    : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-50'
                 }`}
               >
                 {language === 'am'
@@ -2339,8 +2439,8 @@ export const OwnerManagerModule: React.FC = () => {
                 onClick={() => setStaffCenterTab('employees')}
                 className={`px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
                   staffCenterTab === 'employees'
-                    ? 'bg-slate-900 text-amber-400 border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-300'
+                    ? 'bg-[#D97706] text-white border-[#D97706]'
+                    : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-50'
                 }`}
               >
                 {language === 'am'
@@ -2348,6 +2448,7 @@ export const OwnerManagerModule: React.FC = () => {
                   : `Register & Delete Employees (${db.employees.length})`}
               </button>
             </div>
+          </div>
 
             {staffModalFeedback && (
               <div
@@ -2453,6 +2554,7 @@ export const OwnerManagerModule: React.FC = () => {
                               <option value="storekeeper">{t.roles.storekeeper}</option>
                               <option value="barman">{t.roles.barman}</option>
                               <option value="kitchen">{t.roles.kitchen}</option>
+                              <option value="waiter">{t.roles.waiter}</option>
                               <option value="finance">{t.roles.finance}</option>
                               <option value="audit">{t.roles.audit}</option>
                             </select>
@@ -2488,7 +2590,7 @@ export const OwnerManagerModule: React.FC = () => {
                         />
                         <button
                           type="submit"
-                          className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                          className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
                         >
                           {t.common.save}
                         </button>
@@ -2507,66 +2609,115 @@ export const OwnerManagerModule: React.FC = () => {
                         setEditUserName('');
                         setEditRole('cashier');
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer"
                     >
                       <UserPlus className="w-3.5 h-3.5" />
                       <span>{language === 'am' ? 'አዲስ ሚና ጨምር' : 'Add Role Login'}</span>
                     </button>
                   </div>
 
-                  <table className="w-full text-left border-collapse border border-slate-200 rounded-xl overflow-hidden">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
-                        <th className="py-2.5 px-3">Role / Name</th>
-                        <th className="py-2.5 px-3">Username</th>
-                        <th className="py-2.5 px-3">PIN</th>
-                        <th className="py-2.5 px-3">Status</th>
-                        <th className="py-2.5 px-3 text-right">Update Password</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {db.users.map((u) => (
-                        <tr key={u.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-3">
-                            <div className="font-bold text-slate-900">{t.roles[u.role]}</div>
-                            <div className="text-slate-500">{u.name}</div>
-                          </td>
-                          <td className="py-2.5 px-3 font-mono">{u.username || 'hotel'}</td>
-                          <td className="py-2.5 px-3 font-mono">{u.pinCode || '••••'}</td>
-                          <td className="py-2.5 px-3">
-                            <button
-                              type="button"
-                              onClick={() => void updateSystemUser(u.id, { active: !u.active })}
-                              className={`px-2 py-1 rounded border font-semibold cursor-pointer ${
-                                u.active
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : 'bg-slate-100 text-slate-600 border-slate-300'
-                              }`}
-                            >
-                              {u.active ? 'Active' : 'Disabled'}
-                            </button>
-                          </td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingUserId(u.id);
-                                setEditUsername(u.username || 'hotel');
-                                setEditPassword('');
-                                setEditPin(u.pinCode || '');
-                                setEditUserName(`${u.name} (${t.roles[u.role]})`);
-                                setEditRole(u.role);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer font-semibold"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                              <span>{language === 'am' ? 'ይለፍ ቃል ቀይር' : 'Change Password'}</span>
-                            </button>
-                          </td>
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                          <th className="py-2.5 px-3">Role / Name</th>
+                          <th className="py-2.5 px-3">Username</th>
+                          <th className="py-2.5 px-3">PIN</th>
+                          <th className="py-2.5 px-3">Status</th>
+                          <th className="py-2.5 px-3 text-right">Actions</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {db.users.map((u) => {
+                          const isProtected = u.role === 'owner' || u.id === activeUser.id;
+                          return (
+                            <tr key={u.id} className="hover:bg-amber-50/30">
+                              <td className="py-2.5 px-3">
+                                <div className="font-bold text-slate-900">{t.roles[u.role]}</div>
+                                <div className="text-slate-500">{u.name}</div>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono">{u.username || 'hotel'}</td>
+                              <td className="py-2.5 px-3 font-mono">{u.pinCode || '••••'}</td>
+                              <td className="py-2.5 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() => void updateSystemUser(u.id, { active: !u.active })}
+                                  className={`px-2 py-1 rounded border font-semibold cursor-pointer ${
+                                    u.active
+                                      ? 'bg-[#ECFDF5] text-[#2E5A3D] border-emerald-200'
+                                      : 'bg-slate-100 text-slate-600 border-slate-300'
+                                  }`}
+                                >
+                                  {u.active ? 'Active' : 'Disabled'}
+                                </button>
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingUserId(u.id);
+                                      setEditUsername(u.username || 'hotel');
+                                      setEditPassword('');
+                                      setEditPin(u.pinCode || '');
+                                      setEditUserName(`${u.name} (${t.roles[u.role]})`);
+                                      setEditRole(u.role);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded-lg hover:bg-amber-50 cursor-pointer font-semibold"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>{language === 'am' ? 'ይለፍ ቃል ቀይር' : 'Change Password'}</span>
+                                  </button>
+                                  {!isProtected &&
+                                    (confirmDeleteUserId === u.id ? (
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            const res = await deleteSystemUser(u.id);
+                                            setConfirmDeleteUserId(null);
+                                            setStaffModalFeedback(
+                                              res.ok
+                                                ? {
+                                                    ok: true,
+                                                    text:
+                                                      language === 'am'
+                                                        ? 'የመግቢያ መለያ ተሰርዟል።'
+                                                        : 'Staff login removed.',
+                                                  }
+                                                : { ok: false, text: res.error ?? 'Failed to remove.' }
+                                            );
+                                          }}
+                                          className="px-2 py-1 bg-rose-600 text-white font-bold rounded cursor-pointer"
+                                        >
+                                          {language === 'am' ? 'አረጋግጥ' : 'Confirm'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteUserId(null)}
+                                          className="px-2 py-1 border border-slate-300 bg-white rounded cursor-pointer"
+                                        >
+                                          {t.common.cancel}
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteUserId(u.id)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>{language === 'am' ? 'ሰርዝ' : 'Delete'}</span>
+                                      </button>
+                                    ))}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </>
               )}
 
@@ -2665,7 +2816,7 @@ export const OwnerManagerModule: React.FC = () => {
                     />
                     <button
                       type="submit"
-                      className="px-3 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                      className="px-3 py-2 bg-[#4D7C5B] hover:bg-[#3d6349] text-white font-bold rounded-lg cursor-pointer"
                     >
                       {language === 'am' ? 'ሰራተኛ መዝግብ' : 'Register'}
                     </button>
@@ -2711,71 +2862,72 @@ export const OwnerManagerModule: React.FC = () => {
                     </div>
                   )}
 
-                  <table className="w-full text-left border-collapse border border-slate-200 rounded-xl overflow-hidden">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
-                        <th className="py-2.5 px-3">Code</th>
-                        <th className="py-2.5 px-3">Name</th>
-                        <th className="py-2.5 px-3">Role & Dept</th>
-                        <th className="py-2.5 px-3 text-right">Basic Salary</th>
-                        <th className="py-2.5 px-3">Status</th>
-                        <th className="py-2.5 px-3 text-right">
-                          {language === 'am' ? 'ሰርዝ' : 'Delete'}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {db.employees.map((emp) => (
-                        <tr key={emp.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-3 font-mono text-slate-500">
-                            {emp.employeeCode}
-                          </td>
-                          <td className="py-2.5 px-3 font-semibold text-slate-900">
-                            {emp.name} · {emp.amharicName}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-600">
-                            {emp.roleTitle} · {emp.department}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold">
-                            {formatETB(emp.basicSalary)}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <select
-                              value={emp.status}
-                              onChange={(e) =>
-                                updateEmployeeStatus(emp.id, e.target.value as Employee['status'])
-                              }
-                              className="px-2 py-1 border border-slate-300 rounded bg-white text-xs"
-                            >
-                              <option value="Active">Active</option>
-                              <option value="On Leave">On Leave</option>
-                              <option value="Terminated">Terminated</option>
-                            </select>
-                          </td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfirmDeleteEmp({
-                                  id: emp.id,
-                                  name: emp.name,
-                                  code: emp.employeeCode,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>{language === 'am' ? 'ሰርዝ' : 'Delete'}</span>
-                            </button>
-                          </td>
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                          <th className="py-2.5 px-3">Code</th>
+                          <th className="py-2.5 px-3">Name</th>
+                          <th className="py-2.5 px-3">Role & Dept</th>
+                          <th className="py-2.5 px-3 text-right">Basic Salary</th>
+                          <th className="py-2.5 px-3">Status</th>
+                          <th className="py-2.5 px-3 text-right">
+                            {language === 'am' ? 'ሰርዝ' : 'Delete'}
+                          </th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {db.employees.map((emp) => (
+                          <tr key={emp.id} className="hover:bg-amber-50/30">
+                            <td className="py-2.5 px-3 font-mono text-slate-500">
+                              {emp.employeeCode}
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-900">
+                              {emp.name} · {emp.amharicName}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600">
+                              {emp.roleTitle} · {emp.department}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold">
+                              {formatETB(emp.basicSalary)}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <select
+                                value={emp.status}
+                                onChange={(e) =>
+                                  updateEmployeeStatus(emp.id, e.target.value as Employee['status'])
+                                }
+                                className="px-2 py-1 border border-slate-300 rounded bg-white text-xs"
+                              >
+                                <option value="Active">Active</option>
+                                <option value="On Leave">On Leave</option>
+                                <option value="Terminated">Terminated</option>
+                              </select>
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmDeleteEmp({
+                                    id: emp.id,
+                                    name: emp.name,
+                                    code: emp.employeeCode,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{language === 'am' ? 'ሰርዝ' : 'Delete'}</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </>
               )}
             </div>
-          </div>
         </div>
       )}
     </div>

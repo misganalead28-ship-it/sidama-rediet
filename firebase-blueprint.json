@@ -23,7 +23,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "itadmin"]
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "audit", "itadmin"]
         },
         "createdAt": {
           "type": "string",
@@ -140,7 +140,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "itadmin"]
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "audit", "itadmin"]
         },
         "pinCode": {
           "type": "string",
@@ -182,7 +182,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "itadmin"]
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "audit", "itadmin"]
         },
         "active": {
           "type": "boolean"
@@ -454,7 +454,7 @@
         },
         "requestedRole": {
           "type": "string",
-          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "itadmin"]
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "audit", "itadmin"]
         },
         "notes": {
           "type": "string",
@@ -816,7 +816,7 @@
         },
         "userRole": {
           "type": "string",
-          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "itadmin"]
+          "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "audit", "itadmin"]
         },
         "module": {
           "type": "string",
@@ -974,7 +974,7 @@
         "varianceAmount": { "type": "number" },
         "varianceNote": { "type": "string", "maxLength": 400 },
         "submittedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "submittedRole": { "type": "string", "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "itadmin"] },
+        "submittedRole": { "type": "string", "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "audit", "itadmin"] },
         "status": { "type": "string", "enum": ["Pending Confirmation", "Reconciled"] },
         "confirmedBy": { "type": "string", "maxLength": 120 },
         "confirmedDate": { "type": "string", "maxLength": 20 },
@@ -1047,6 +1047,54 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerUid", "bonoNumber", "date", "menuItemId", "dishName", "quantity", "unitPrice", "totalAmount", "recordedBy", "cashierStatus", "createdAt", "updatedAt"]
+    },
+    "BonoHandoverEntry": {
+      "title": "BonoHandoverEntry",
+      "description": "Cashier shift float, bono allocation, waiter issuance, and end-of-shift settlement ledger.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20 },
+        "eventType": {
+          "type": "string",
+          "enum": ["allocation", "waiter_issue", "replenish_cash", "replenish_transfer_credit", "shift_rollover", "dropbox_count", "bono_exception", "settlement"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending Cashier Acceptance", "Accepted", "Issued", "Replenished", "Rolled Over", "Verified", "Flagged", "Settled"]
+        },
+        "cashierId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "cashierEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "waiterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "waiterName": { "type": "string", "maxLength": 120 },
+        "targetWaiterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetWaiterName": { "type": "string", "maxLength": 120 },
+        "bonoQuantity": { "type": "number" },
+        "bonoValue": { "type": "number" },
+        "denominations": { "type": "array" },
+        "startingCash": { "type": "number" },
+        "returnedUnusedQuantity": { "type": "number" },
+        "usedBonos": { "type": "number" },
+        "expectedCash": { "type": "number" },
+        "collectedCash": { "type": "number" },
+        "variance": { "type": "number" },
+        "varianceReason": { "type": "string", "enum": ["Voided/Cancelled", "Shortage", "Over", "Pending Return"] },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Bank Transfer", "Telebirr", "CBE Birr", "POS"] },
+        "creditParty": { "type": "string", "maxLength": 120 },
+        "voucherRef": { "type": "string", "maxLength": 80 },
+        "station": { "type": "string", "enum": ["Bar", "Kitchen", "Jebena Buna"] },
+        "exceptionType": { "type": "string", "enum": ["Customer Walk-Out", "Excess Cash/Bono", "Improper Bono Handling", "Order/Void Error"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "transactionId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "acceptedBy": { "type": "string", "maxLength": 120 },
+        "acceptedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "date", "eventType", "status", "cashierId", "cashierName", "bonoQuantity", "bonoValue", "createdBy", "createdAt", "updatedAt"]
     },
     "CashierHandover": {
       "title": "CashierHandover",
@@ -1235,6 +1283,10 @@
     "/cashier_handovers/{handoverId}": {
       "schema": { "$ref": "#/entities/CashierHandover" },
       "description": "Cashier daily cash/digital handovers to Finance."
+    },
+    "/bono_handover_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/BonoHandoverEntry" },
+      "description": "Cashier float, bono allocation, waiter issuance, and shift settlement ledger."
     },
     "/finance_submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/FinanceOwnerSubmission" },

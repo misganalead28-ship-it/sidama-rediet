@@ -223,13 +223,47 @@ export interface KitchenBonoOrder {
   createdAt: string;
 }
 
-export type BonoHandoverEventType = 'allocation' | 'waiter_issue' | 'settlement';
+export type BonoHandoverEventType =
+  | 'allocation'
+  | 'waiter_issue'
+  | 'replenish_cash'
+  | 'replenish_transfer_credit'
+  | 'shift_rollover'
+  | 'dropbox_count'
+  | 'bono_exception'
+  | 'settlement';
+
 export type BonoHandoverStatus =
   | 'Pending Cashier Acceptance'
   | 'Accepted'
   | 'Issued'
+  | 'Replenished'
+  | 'Rolled Over'
+  | 'Verified'
+  | 'Flagged'
   | 'Settled';
+
 export type BonoVarianceReason = 'Voided/Cancelled' | 'Shortage' | 'Over' | 'Pending Return';
+export type BonoStation = 'Bar' | 'Kitchen' | 'Jebena Buna';
+export type BonoExceptionType =
+  | 'Customer Walk-Out'
+  | 'Excess Cash/Bono'
+  | 'Improper Bono Handling'
+  | 'Order/Void Error';
+
+export interface HeaderTaskItem {
+  id: string;
+  label: string;
+  badge?: string | number;
+}
+
+export interface BonoDenominationLine {
+  bonoValue: number; // ETB per bono
+  quantity: number;
+  returnedUnusedQuantity?: number;
+  usedBonos?: number;
+  expectedCash?: number;
+}
 
 export interface BonoHandoverEntry {
   id: string;
@@ -241,8 +275,11 @@ export interface BonoHandoverEntry {
   cashierEmail?: string;
   waiterId?: string;
   waiterName?: string;
+  targetWaiterId?: string;
+  targetWaiterName?: string;
   bonoQuantity: number;
-  bonoValue: number; // ETB per bono
+  bonoValue: number; // ETB per bono (or weighted average when multi-denomination)
+  denominations?: BonoDenominationLine[];
   startingCash?: number;
   returnedUnusedQuantity?: number;
   usedBonos?: number;
@@ -250,6 +287,13 @@ export interface BonoHandoverEntry {
   collectedCash?: number;
   variance?: number;
   varianceReason?: BonoVarianceReason;
+  paymentMethod?: PaymentMethod;
+  creditParty?: string;
+  voucherRef?: string;
+  station?: BonoStation;
+  exceptionType?: BonoExceptionType;
+  notes?: string;
+  transactionId?: string;
   createdBy: string;
   acceptedBy?: string;
   acceptedAt?: string;

@@ -1,10 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
   Check,
-  Eye,
-  EyeOff,
   Lock,
   Minus,
   PackageCheck,
@@ -45,6 +43,8 @@ export const BarModule: React.FC = () => {
     language,
     calendarMode,
     isDateLocked,
+    registerHeaderTasks,
+    activeTaskId,
     confirmRequisitionReceipt,
     createRequisition,
     recordBarSale,
@@ -94,19 +94,13 @@ export const BarModule: React.FC = () => {
   const [retUnit, setRetUnit] = useState<'Bottle' | 'Crate'>('Bottle');
   const [retNotes, setRetNotes] = useState<string>('');
 
-  // Hidden detail toggles
-  const [showShelfBalance, setShowShelfBalance] = useState(false);
-  const [showSalesLog, setShowSalesLog] = useState(false);
-  const [showCustomerBottles, setShowCustomerBottles] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Pending deliveries issued by Storekeeper to Bar
   const pendingDeliveries = useMemo(
     () => db.requisitions.filter((r) => r.department === 'Bar' && r.status === 'Issued'),
     [db.requisitions]
   );
 
-  // Bar inventory items (strictly beverages_bar, excluding coffee/Jebena Buna and excluded items)
   const barInventoryItems = useMemo(
     () =>
       db.inventory.filter(
@@ -119,7 +113,6 @@ export const BarModule: React.FC = () => {
     [db.inventory]
   );
 
-  // Bar menu items (strictly station === 'bar' and category !== 'Coffee Only')
   const barMenuItems = useMemo(
     () =>
       db.menuItems.filter(
@@ -160,6 +153,52 @@ export const BarModule: React.FC = () => {
   const customerBottleEntries = useMemo(
     () => db.bottleReturns.filter((b) => b.partyType === 'Customer'),
     [db.bottleReturns]
+  );
+  const openCustomerBottlesCount = useMemo(
+    () => customerBottleEntries.filter((b) => b.returnStatus !== 'Full Return').length,
+    [customerBottleEntries]
+  );
+
+  useEffect(() => {
+    registerHeaderTasks(
+      'bar',
+      [
+        {
+          id: 'sales',
+          label: language === 'am' ? 'የባር ቦኖ እና ሽያጭ' : 'Issue Bar Bono & Sales',
+        },
+        {
+          id: 'stock',
+          label: language === 'am' ? 'የባር ስቶክ እና ጥያቄ' : 'Bar Stock & Requests',
+          badge: pendingDeliveries.length > 0 ? pendingDeliveries.length : undefined,
+        },
+        {
+          id: 'wastage_voids',
+          label: language === 'am' ? 'ብልሽት እና የተሰረዙ' : 'Wastage & Voided Bonos',
+          badge:
+            todaySalesSummary.pendingCashier.length > 0
+              ? todaySalesSummary.pendingCashier.length
+              : undefined,
+        },
+        {
+          id: 'bottle_returns',
+          label: language === 'am' ? 'ጠርሙስ እና መመለሻ' : 'Customer Bottles & Returns',
+          badge: openCustomerBottlesCount > 0 ? openCustomerBottlesCount : undefined,
+        },
+      ],
+      'sales'
+    );
+  }, [
+    registerHeaderTasks,
+    language,
+    pendingDeliveries.length,
+    todaySalesSummary.pendingCashier.length,
+    openCustomerBottlesCount,
+  ]);
+
+  const barWastageLogs = useMemo(
+    () => db.movements.filter((m) => m.type === 'wastage' && m.department === 'Bar'),
+    [db.movements]
   );
 
   const handleOpenRequestModal = () => {
@@ -323,6 +362,8 @@ export const BarModule: React.FC = () => {
     setCreditParty('');
   };
 
+  const currentTask = activeTaskId || 'sales';
+
   return (
     <div className="space-y-6">
       <PrintHeader
@@ -330,90 +371,9 @@ export const BarModule: React.FC = () => {
         reportSubtitle={`Date: ${formatDisplayDate(todayISO, calendarMode, language)}`}
       />
 
-      {/* Header */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
-        <div className="h-1 bg-amber-500" />
-        <div className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
-              <Wine className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-slate-950">
-                {language === 'am' ? 'ባር (Bar)' : 'Bar'}
-              </h1>
-              <p className="text-xs text-slate-500">
-                {language === 'am'
-                  ? 'ከስቶር መጠጥ መጠየቅ እና መረከብ · የዕለቱን ሽያጭ፣ ስብራት እና የጠርሙስ መመለሻ መመዝገብ'
-                  : 'Request & receive drinks from Store · Record sales, wastage & empty bottle returns'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleOpenRequestModal}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
-            >
-              <Send className="w-4 h-4" />
-              <span>{language === 'am' ? 'ከስቶር መጠጥ ጠይቅ' : 'Request Drinks from Store'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenWastageModal}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-rose-800 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer"
-            >
-              <AlertTriangle className="w-4 h-4" />
-              <span>{language === 'am' ? 'የተሰበረ / ብልሽት' : 'Broken Bottles / Wastage'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenBottleReturnModal}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>{language === 'am' ? 'የጠርሙስ ውሰት መመዝገቢያ' : 'Bottle Loan / Return'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowCustomerBottles((v) => !v)}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
-            >
-              {showCustomerBottles ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              <span>
-                {language === 'am'
-                  ? `ለደንበኛ የተሰጡ ጠርሙሶች (${customerBottleEntries.length})`
-                  : `Customer Bottles (${customerBottleEntries.length})`}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowShelfBalance((v) => !v)}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
-            >
-              {showShelfBalance ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              <span>{language === 'am' ? 'የባር መደርደሪያ' : 'Bar Shelf Balance'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowSalesLog((v) => !v)}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
-            >
-              {showSalesLog ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              <span>
-                {language === 'am'
-                  ? `የባር ቦኖ ታሪክ (${todaySalesSummary.count})`
-                  : `Bar Bonos (${todaySalesSummary.count})`}
-              </span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       {todayLocked && (
         <div className="px-4 py-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs font-medium flex items-center gap-2.5 no-print">
-          <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+          <Lock className="w-4 h-4 text-[#D97706] shrink-0" />
           <span>
             {language === 'am'
               ? `የዛሬ ቀን (${formatDisplayDate(todayISO, calendarMode, language)}) በፋይናንስ ተዘግቷል (Day Locked)። አዲስ ሽያጭ ለመመዝገብ ባለቤት ወይም ኦዲት ቀኑን መክፈት አለባቸው።`
@@ -426,7 +386,7 @@ export const BarModule: React.FC = () => {
         <div
           className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 no-print ${
             feedback.ok
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              ? 'bg-[#ECFDF5] border-emerald-200 text-emerald-900'
               : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}
         >
@@ -437,348 +397,591 @@ export const BarModule: React.FC = () => {
         </div>
       )}
 
-      {/* Pending Store Handovers to Bar */}
-      {pendingDeliveries.length > 0 && (
-        <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-950">
-              <PackageCheck className="w-5 h-5 text-amber-700" />
-              <span>
-                {language === 'am'
-                  ? 'ከስቶር የመጡ መጠጦችን መረከብ'
-                  : 'Incoming Store Deliveries to Bar'}
-              </span>
-            </div>
-            <span className="text-xs font-mono font-bold text-amber-900">
-              {pendingDeliveries.length}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {pendingDeliveries.map((req) => (
-              <div
-                key={req.id}
-                className="p-3.5 bg-white border border-amber-200 rounded-lg flex items-center justify-between gap-3 text-xs"
-              >
-                <div>
-                  <div className="font-bold text-slate-950">
-                    {req.quantity} {req.unit} · {req.itemName}
-                  </div>
-                  <div className="text-slate-500">
-                    {formatDisplayDate(req.date, calendarMode, language)} ·{' '}
-                    {req.handledBy || 'Storekeeper'}
-                  </div>
+      {/* TASK 1: Issue Bar Bono & Sales */}
+      {currentTask === 'sales' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 no-print">
+            {/* Left 2 Cols: Category Filter & Quick Drink Buttons */}
+            <div className="lg:col-span-2 bg-white border border-amber-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-amber-100">
+                <div className="flex items-center gap-2">
+                  <Wine className="w-5 h-5 text-[#D97706]" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    {language === 'am'
+                      ? 'መጠጥ ይምረጡ (ቢራ፣ ወይን እና ለስላሳ — ቡና ለብቻው ነው)'
+                      : 'Select Bar Beverage (Jebena Buna is separate)'}
+                  </h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const r = confirmRequisitionReceipt(req.id);
-                    setFeedback({
-                      ok: r.ok,
-                      text: r.ok
-                        ? language === 'am'
-                          ? `${req.quantity} ${req.unit} ${req.itemName} በባር ተረክቧል።`
-                          : `Confirmed receipt of ${req.quantity} ${req.unit} ${req.itemName} in Bar.`
-                        : r.error ?? 'Error',
-                    });
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg cursor-pointer shrink-0 no-print"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{language === 'am' ? 'ተረክቤያለሁ' : 'Confirm Receipt'}</span>
-                </button>
+                <div className="text-xs font-mono font-bold text-[#2E5A3D] tabular-nums">
+                  {language === 'am' ? 'የዛሬ ባር ሽያጭ' : 'Bar Today'}: {formatETB(todaySalesSummary.total)}
+                </div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* Main Sales & Shelf Deduction Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 no-print">
-        {/* Left 2 Cols: Category Filter & Quick Drink Buttons */}
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-2">
-              <Wine className="w-5 h-5 text-amber-600" />
-              <h2 className="text-base font-bold text-slate-950">
-                {language === 'am'
-                  ? 'መጠጥ ይምረጡ (ቢራ፣ ወይን እና ለስላሳ — ቡና ለብቻው ነው)'
-                  : 'Select Bar Beverage (Jebena Buna is separate)'}
-              </h2>
-            </div>
-            <div className="text-xs font-mono font-bold text-emerald-700 tabular-nums">
-              {language === 'am' ? 'የዛሬ ባር ሽያጭ' : 'Bar Today'}: {formatETB(todaySalesSummary.total)}
-            </div>
-          </div>
-
-          {/* 4 Drink Categories + All */}
-          <div className="flex flex-wrap gap-1.5">
-            {BAR_CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategory(cat.id)}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
-                  selectedCategory === cat.id
-                    ? 'bg-slate-900 text-amber-400 border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                {language === 'am' ? cat.labelAm : cat.labelEn}
-              </button>
-            ))}
-          </div>
-
-          {/* Quick Drink Selection Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-96 overflow-y-auto pr-1">
-            {filteredMenuItems.map((item) => {
-              const isSelected = activeMenuItem?.id === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSelectedMenuId(item.id)}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                      : 'bg-slate-50/70 hover:bg-amber-50/60 border-slate-200 text-slate-900'
-                  }`}
-                >
-                  <div className="text-xs font-bold leading-snug line-clamp-2">
-                    {language === 'am' ? item.amharicName || item.name : item.name}
-                  </div>
-                  <div
-                    className={`mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums ${
-                      isSelected ? 'text-amber-300' : 'text-slate-600'
-                    }`}
-                  >
-                    <span>{item.code}</span>
-                    <strong className={isSelected ? 'text-amber-400' : 'text-slate-950'}>
-                      {formatETB(item.price)}
-                    </strong>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Right Col: Record Sale & Deduct Shelf Form (LOV + Payment Buttons) */}
-        <form
-          onSubmit={handleRecordBarSale}
-          className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
-        >
-          <div className="pb-3 border-b border-slate-100">
-            <h2 className="text-base font-bold text-slate-950">
-              {language === 'am'
-                ? 'የባር ቦኖ መመዝገቢያ እና መቀነስ'
-                : 'Issue Bar Bono & Deduct Shelf'}
-            </h2>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              {language === 'am'
-                ? 'ከባር መደርደሪያ ይቀንሳል እና ለካሸር ማረጋገጫ ይላካል'
-                : 'Deducts Bar shelf stock & sends Bar Bono to Cashier queue'}
-            </p>
-          </div>
-
-          <div className="space-y-3.5 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                {language === 'am' ? 'የባር ቦኖ ቁጥር' : 'Bar Bono #'}
-              </label>
-              <input
-                type="text"
-                required
-                value={bonoNumber}
-                onChange={(e) => setBonoNumber(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-sm font-bold"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                {language === 'am' ? 'መጠጥ (LOV)' : 'Beverage Item (LOV)'}
-              </label>
-              <select
-                value={activeMenuItem?.id ?? ''}
-                onChange={(e) => setSelectedMenuId(e.target.value)}
-                className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm font-medium"
-              >
-                {barMenuItems.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {language === 'am' ? m.amharicName || m.name : m.name} — {formatETB(m.price)}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                {language === 'am' ? 'ብዛት (Quantity)' : 'Quantity'}
-              </label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSaleQty((q) => Math.max(1, q - 1))}
-                  className="w-10 h-10 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
-                >
-                  <Minus className="w-4 h-4" />
-                </button>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  required
-                  value={saleQty}
-                  onChange={(e) => setSaleQty(Math.max(1, Number(e.target.value) || 1))}
-                  className="flex-1 h-10 px-3 text-center border border-slate-300 rounded-lg font-mono text-base font-bold tabular-nums"
-                />
-                <button
-                  type="button"
-                  onClick={() => setSaleQty((q) => q + 1)}
-                  className="w-10 h-10 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                {language === 'am' ? 'የክፍያ መንገድ' : 'Payment Method'}
-              </label>
               <div className="flex flex-wrap gap-1.5">
-                {PAYMENT_METHODS.map((pm) => (
+                {BAR_CATEGORIES.map((cat) => (
                   <button
-                    key={pm}
+                    key={cat.id}
                     type="button"
-                    disabled={isCreditSale}
-                    onClick={() => setPaymentMethod(pm)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-45 ${
-                      paymentMethod === pm && !isCreditSale
-                        ? 'bg-slate-900 text-amber-400 border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    onClick={() => setSelectedCategory(cat.id)}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
+                      selectedCategory === cat.id
+                        ? 'bg-[#D97706] text-white border-[#D97706]'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
                     }`}
                   >
-                    {pm}
+                    {language === 'am' ? cat.labelAm : cat.labelEn}
                   </button>
                 ))}
               </div>
-            </div>
 
-            <div className="space-y-2 pt-1">
-              <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isCreditSale}
-                  onChange={(e) => setIsCreditSale(e.target.checked)}
-                  className="rounded border-slate-300 text-slate-900 focus:ring-amber-500"
-                />
-                <span>{language === 'am' ? 'የዱቤ ሽያጭ (Credit Sale)' : 'Credit / Corporate Sale'}</span>
-              </label>
-
-              {isCreditSale && (
-                <input
-                  type="text"
-                  required
-                  value={creditParty}
-                  onChange={(e) => setCreditParty(e.target.value)}
-                  placeholder={language === 'am' ? 'የደንበኛ / ድርጅት ስም' : 'Customer / Corporate Name'}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                />
-              )}
-            </div>
-
-            {activeMenuItem && (
-              <div className="p-3.5 rounded-xl bg-slate-900 text-white flex items-center justify-between tabular-nums">
-                <span className="text-slate-300">
-                  {language === 'am' ? 'ጠቅላላ ዋጋ' : 'Total Sale'}
-                </span>
-                <span className="text-lg font-mono font-bold text-amber-400">
-                  {formatETB(activeMenuItem.price * saleQty)}
-                </span>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-96 overflow-y-auto pr-1">
+                {filteredMenuItems.map((item) => {
+                  const isSelected = activeMenuItem?.id === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSelectedMenuId(item.id)}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-amber-100 text-amber-950 border-[#D97706] shadow-xs ring-1 ring-[#D97706]/30'
+                          : 'bg-[#F8FAFC] hover:bg-amber-50/60 border-slate-200 text-slate-900'
+                      }`}
+                    >
+                      <div className="text-xs font-bold leading-snug line-clamp-2">
+                        {language === 'am' ? item.amharicName || item.name : item.name}
+                      </div>
+                      <div
+                        className={`mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums ${
+                          isSelected ? 'text-amber-900' : 'text-slate-600'
+                        }`}
+                      >
+                        <span>{item.code}</span>
+                        <strong className={isSelected ? 'text-[#B45309]' : 'text-slate-900'}>
+                          {formatETB(item.price)}
+                        </strong>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
-            )}
+            </div>
 
-            <button
-              type="submit"
-              disabled={!activeMenuItem || todayLocked}
-              className="w-full py-3 bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-bold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+            {/* Right Col: Record Sale & Deduct Shelf Form */}
+            <form
+              onSubmit={handleRecordBarSale}
+              className="bg-white border border-amber-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
             >
-              {language === 'am'
-                ? 'የባር ቦኖ መዝግብ እና ወደ ካሸር ላክ'
-                : 'Record Bar Bono & Send to Cashier'}
-            </button>
-          </div>
-        </form>
-      </div>
+              <div className="pb-3 border-b border-amber-100">
+                <h2 className="text-base font-bold text-slate-900">
+                  {language === 'am'
+                    ? 'የባር ቦኖ መመዝገቢያ እና መቀነስ'
+                    : 'Issue Bar Bono & Deduct Shelf'}
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {language === 'am'
+                    ? 'ከባር መደርደሪያ ይቀንሳል እና ለካሸር ማረጋገጫ ይላካል'
+                    : 'Deducts Bar shelf stock & sends Bar Bono to Cashier queue'}
+                </p>
+              </div>
 
-      {/* Pending Cashier Sync Bar Bonos (Compact) */}
-      {todaySalesSummary.pendingCashier.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-950">
-              {language === 'am'
-                ? 'ካሸር ማረጋገጫ የሚጠብቁ የባር ቦኖዎች'
-                : 'Bar Bonos Awaiting Cashier Sync'}
-            </h3>
-            <span className="text-xs font-mono font-bold text-amber-700 tabular-nums">
-              {todaySalesSummary.pendingCashier.length}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {todaySalesSummary.pendingCashier.map((s) => (
-              <div
-                key={s.id}
-                className="p-3 rounded-lg bg-amber-50/50 border border-amber-200 flex items-center justify-between gap-2 text-xs tabular-nums"
-              >
-                <div className="min-w-0">
-                  <div className="font-bold text-slate-950 truncate">
-                    {s.bonoNumber || s.id.toUpperCase()} · {s.quantity}x {s.itemName}
-                  </div>
-                  <div className="text-slate-600">
-                    <strong className="font-mono text-slate-900">{formatETB(s.totalAmount)}</strong> ·{' '}
-                    {s.isCredit ? `Credit · ${s.creditParty || 'Customer'}` : 'Pending Cashier'}
+              <div className="space-y-3.5 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'የባር ቦኖ ቁጥር' : 'Bar Bono #'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={bonoNumber}
+                    onChange={(e) => setBonoNumber(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'መጠጥ (LOV)' : 'Beverage Item (LOV)'}
+                  </label>
+                  <select
+                    value={activeMenuItem?.id ?? ''}
+                    onChange={(e) => setSelectedMenuId(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm font-medium"
+                  >
+                    {barMenuItems.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {language === 'am' ? m.amharicName || m.name : m.name} — {formatETB(m.price)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'ብዛት (Quantity)' : 'Quantity'}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSaleQty((q) => Math.max(1, q - 1))}
+                      className="w-10 h-10 rounded-lg border border-slate-300 bg-[#F8FAFC] hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      required
+                      value={saleQty}
+                      onChange={(e) => setSaleQty(Math.max(1, Number(e.target.value) || 1))}
+                      className="flex-1 h-10 px-3 text-center border border-slate-300 rounded-lg font-mono text-base font-bold tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSaleQty((q) => q + 1)}
+                      className="w-10 h-10 rounded-lg border border-slate-300 bg-[#F8FAFC] hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {language === 'am' ? 'የክፍያ መንገድ' : 'Payment Method'}
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PAYMENT_METHODS.map((pm) => (
+                      <button
+                        key={pm}
+                        type="button"
+                        disabled={isCreditSale}
+                        onClick={() => setPaymentMethod(pm)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-45 ${
+                          paymentMethod === pm && !isCreditSale
+                            ? 'bg-[#D97706] text-white border-[#D97706]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
+                        }`}
+                      >
+                        {pm}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isCreditSale}
+                      onChange={(e) => setIsCreditSale(e.target.checked)}
+                      className="rounded border-slate-300 text-[#D97706] focus:ring-amber-500"
+                    />
+                    <span>{language === 'am' ? 'የዱቤ ሽያጭ (Credit Sale)' : 'Credit / Corporate Sale'}</span>
+                  </label>
+
+                  {isCreditSale && (
+                    <input
+                      type="text"
+                      required
+                      value={creditParty}
+                      onChange={(e) => setCreditParty(e.target.value)}
+                      placeholder={language === 'am' ? 'የደንበኛ / ድርጅት ስም' : 'Customer / Corporate Name'}
+                      className="w-full px-3 py-2 border border-amber-300 rounded-lg text-sm"
+                    />
+                  )}
+                </div>
+
+                {activeMenuItem && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-slate-900 flex items-center justify-between tabular-nums">
+                    <span className="font-semibold text-amber-950">
+                      {language === 'am' ? 'ጠቅላላ ዋጋ' : 'Total Sale'}
+                    </span>
+                    <span className="text-lg font-mono font-bold text-[#D97706]">
+                      {formatETB(activeMenuItem.price * saleQty)}
+                    </span>
+                  </div>
+                )}
+
                 <button
-                  type="button"
-                  disabled={todayLocked}
-                  onClick={() => {
-                    setVoidTarget(s);
-                    setVoidReason('');
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 font-bold rounded-lg cursor-pointer shrink-0 disabled:opacity-45"
+                  type="submit"
+                  disabled={!activeMenuItem || todayLocked}
+                  className="w-full py-3 bg-[#D97706] hover:bg-amber-700 text-white text-sm font-bold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  <Ban className="w-3 h-3" />
-                  <span>{language === 'am' ? 'ሰርዝ' : 'Void'}</span>
+                  {language === 'am'
+                    ? 'የባር ቦኖ መዝግብ እና ወደ ካሸር ላክ'
+                    : 'Record Bar Bono & Send to Cashier'}
                 </button>
               </div>
-            ))}
+            </form>
           </div>
         </div>
       )}
 
-      {/* Toggleable Customer Empty Bottle Ledger (ለደንበኛ የተሰጠ) */}
-      {showCustomerBottles && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-sm font-bold text-slate-900">
-              {language === 'am'
-                ? 'ለደንበኛ የተሰጡ ጠርሙሶች መዝገብ'
-                : 'Empty Bottles Given to Customers'}
-            </span>
+      {/* TASK 2: Bar Stock & Requests */}
+      {currentTask === 'stock' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-amber-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                {language === 'am' ? 'የባር ስቶክ እና ከስቶር መጠጥ መጠየቂያ' : 'Bar Shelf Stock & Store Requisitions'}
+              </h2>
+              <p className="text-xs text-slate-600">
+                {language === 'am'
+                  ? 'ከስቶር የመጡ መጠጦችን ይረከቡ ወይም አዲስ መጠጥ ይጠይቁ።'
+                  : 'Confirm incoming store deliveries or send a new drink requisition to the Storekeeper.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleOpenRequestModal}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer no-print"
+            >
+              <Send className="w-4 h-4" />
+              <span>{language === 'am' ? 'ከስቶር መጠጥ ጠይቅ' : 'Request Drinks from Store'}</span>
+            </button>
+          </div>
+
+          {pendingDeliveries.length > 0 && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <PackageCheck className="w-5 h-5 text-[#D97706]" />
+                  <span>
+                    {language === 'am'
+                      ? 'ከስቶር የመጡ መጠጦችን መረከብ'
+                      : 'Incoming Store Deliveries to Bar'}
+                  </span>
+                </div>
+                <span className="text-xs font-mono font-bold text-[#D97706]">
+                  {pendingDeliveries.length}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {pendingDeliveries.map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-3.5 bg-white border border-amber-200 rounded-lg flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        {req.quantity} {req.unit} · {req.itemName}
+                      </div>
+                      <div className="text-slate-500">
+                        {formatDisplayDate(req.date, calendarMode, language)} ·{' '}
+                        {req.handledBy || 'Storekeeper'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const r = confirmRequisitionReceipt(req.id);
+                        setFeedback({
+                          ok: r.ok,
+                          text: r.ok
+                            ? language === 'am'
+                              ? `${req.quantity} ${req.unit} ${req.itemName} በባር ተረክቧል።`
+                              : `Confirmed receipt of ${req.quantity} ${req.unit} ${req.itemName} in Bar.`
+                            : r.error ?? 'Error',
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#3B6448] text-white font-bold rounded-lg cursor-pointer shrink-0 no-print"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{language === 'am' ? 'ተረክቤያለሁ' : 'Confirm Receipt'}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm font-bold text-slate-900">
+                {language === 'am' ? 'የባር መደርደሪያ ክምችት (Bar Shelf)' : 'Bar Shelf Balance'}
+              </span>
+              <TableExportBar
+                onExportCsv={() =>
+                  exportToCSV(
+                    `bar-shelf-balance-${todayISO}`,
+                    ['Item', 'Unit', 'Bar Shelf (barQty)', 'Main Store'],
+                    barInventoryItems.map((item) => [
+                      item.name,
+                      item.unit,
+                      item.barQty ?? 0,
+                      item.quantity,
+                    ])
+                  )
+                }
+              />
+            </div>
+            <div className="overflow-x-auto max-h-[500px] overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-[#F8FAFC] border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                  <tr>
+                    <th className="py-2.5 px-4">Item</th>
+                    <th className="py-2.5 px-4 text-right">Bar Shelf (barQty)</th>
+                    <th className="py-2.5 px-4 text-right">Main Store</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {barInventoryItems.map((item) => (
+                    <tr key={item.id} className="hover:bg-amber-50/40">
+                      <td className="py-2.5 px-4 font-semibold text-slate-900">
+                        {language === 'am' ? item.amharicName || item.name : item.name}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-900">
+                        {item.barQty ?? 0} {item.unit}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600">
+                        {item.quantity} {item.unit}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TASK 3: Wastage & Voided Bonos + Sales Log */}
+      {currentTask === 'wastage_voids' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-amber-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                {language === 'am'
+                  ? 'የባር ስብራት፣ ብልሽት እና የቦኖ ዝርዝር'
+                  : 'Broken Bottles, Wastage & Bar Bono Log'}
+              </h2>
+              <p className="text-xs text-slate-600">
+                {language === 'am'
+                  ? 'የተሰበሩ ጠርሙሶችን ይመዝግቡ እና ካሸር የሚጠብቁ ወይም የተሰረዙ ቦኖዎችን ይቆጣጠሩ።'
+                  : 'Log broken or spoiled bar stock and review pending or voided Bar Bonos.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleOpenWastageModal}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-rose-800 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer no-print"
+            >
+              <AlertTriangle className="w-4 h-4" />
+              <span>{language === 'am' ? 'የተሰበረ / ብልሽት መዝግብ' : 'Record Broken Bottle / Wastage'}</span>
+            </button>
+          </div>
+
+          {todaySalesSummary.pendingCashier.length > 0 && (
+            <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {language === 'am'
+                    ? 'ካሸር ማረጋገጫ የሚጠብቁ የባር ቦኖዎች'
+                    : 'Bar Bonos Awaiting Cashier Sync'}
+                </h3>
+                <span className="text-xs font-mono font-bold text-[#D97706] tabular-nums">
+                  {todaySalesSummary.pendingCashier.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {todaySalesSummary.pendingCashier.map((s) => (
+                  <div
+                    key={s.id}
+                    className="p-3 rounded-lg bg-amber-50/50 border border-amber-200 flex items-center justify-between gap-2 text-xs tabular-nums"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 truncate">
+                        {s.bonoNumber || s.id.toUpperCase()} · {s.quantity}x {s.itemName}
+                      </div>
+                      <div className="text-slate-600">
+                        <strong className="font-mono text-slate-900">{formatETB(s.totalAmount)}</strong> ·{' '}
+                        {s.isCredit ? `Credit · ${s.creditParty || 'Customer'}` : 'Pending Cashier'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={todayLocked}
+                      onClick={() => {
+                        setVoidTarget(s);
+                        setVoidReason('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 font-bold rounded-lg cursor-pointer shrink-0 disabled:opacity-45"
+                    >
+                      <Ban className="w-3 h-3" />
+                      <span>{language === 'am' ? 'ሰርዝ' : 'Void'}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm font-bold text-slate-900">
+                {language === 'am' ? 'የባር ቦኖ ሽያጭ ታሪክ' : 'Bar Bono Sales Log'}
+              </span>
+              <TableExportBar
+                onExportCsv={() =>
+                  exportToCSV(
+                    `bar-bonos-${todayISO}`,
+                    ['Bono #', 'Date', 'Beverage', 'Qty', 'Payment', 'Cashier Status', 'Void Reason', 'Total (ETB)'],
+                    db.barSales.map((s) => [
+                      s.bonoNumber ?? s.id,
+                      s.date,
+                      s.itemName,
+                      s.quantity,
+                      s.isCredit ? `Credit (${s.creditParty ?? 'Customer'})` : s.paymentMethod,
+                      s.cashierStatus ?? 'Synced with Cashier',
+                      s.voidReason ?? '',
+                      s.totalAmount,
+                    ])
+                  )
+                }
+              />
+            </div>
+            <div className="overflow-x-auto max-h-96 overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-[#F8FAFC] border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                  <tr>
+                    <th className="py-2.5 px-4">Bono #</th>
+                    <th className="py-2.5 px-4">Date</th>
+                    <th className="py-2.5 px-4">Beverage</th>
+                    <th className="py-2.5 px-4 text-right">Qty</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4 text-right">Total (ETB)</th>
+                    <th className="py-2.5 px-4 text-right no-print">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {db.barSales.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-500">
+                        {language === 'am' ? 'ምንም የባር ሽያጭ አልተመዘገበም።' : 'No bar sales recorded yet.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    db.barSales.slice(0, 50).map((s) => {
+                      const status = s.cashierStatus ?? 'Synced with Cashier';
+                      const isVoided = Boolean(s.voided || status === 'Voided');
+                      return (
+                        <tr key={s.id} className={`hover:bg-amber-50/40 ${isVoided ? 'opacity-65' : ''}`}>
+                          <td className="py-2.5 px-4 font-mono font-bold text-slate-900">
+                            {s.bonoNumber || s.id.toUpperCase()}
+                          </td>
+                          <td className="py-2.5 px-4 tabular-nums">
+                            {formatDisplayDate(s.date, calendarMode, language)}
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold text-slate-900">
+                            {s.itemName}
+                            {s.isCredit && (
+                              <div className="text-[11px] text-[#D97706] font-normal">
+                                Credit · {s.creditParty || 'Customer'}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                            {s.quantity}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <div
+                              className={`font-semibold ${
+                                isVoided
+                                  ? 'text-rose-700'
+                                  : status === 'Synced with Cashier'
+                                  ? 'text-[#2E5A3D]'
+                                  : 'text-[#D97706]'
+                              }`}
+                            >
+                              {status}
+                            </div>
+                            {s.voidReason && (
+                              <div className="text-[11px] text-rose-700">Reason: {s.voidReason}</div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-[#2E5A3D]">
+                            {formatETB(s.totalAmount)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right no-print">
+                            {!isVoided ? (
+                              <button
+                                type="button"
+                                disabled={todayLocked}
+                                onClick={() => {
+                                  setVoidTarget(s);
+                                  setVoidReason('');
+                                }}
+                                className="px-2.5 py-1 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 font-bold rounded cursor-pointer disabled:opacity-45"
+                              >
+                                {language === 'am' ? 'ሰርዝ' : 'Void'}
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {barWastageLogs.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 bg-[#F8FAFC] text-sm font-bold text-slate-900">
+                {language === 'am' ? 'የተመዘገቡ የባር ስብራቶች / ብልሽቶች' : 'Recorded Bar Wastage & Breakage'}
+              </div>
+              <div className="divide-y divide-slate-100 text-xs">
+                {barWastageLogs.slice(0, 15).map((m) => (
+                  <div key={m.id} className="px-5 py-2.5 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-bold text-slate-900">{m.itemName}</span> ·{' '}
+                      <span className="text-rose-700 font-semibold">{m.wastageReason}</span>
+                    </div>
+                    <div className="font-mono tabular-nums text-slate-600">
+                      -{m.quantity} {m.unit} · {formatDisplayDate(m.date, calendarMode, language)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TASK 4: Customer Bottles & Returns */}
+      {currentTask === 'bottle_returns' && (
+        <div className="bg-white border border-amber-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="px-5 py-4 border-b border-amber-100 bg-amber-50/60 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                {language === 'am'
+                  ? 'ለደንበኛ የተሰጡ ጠርሙሶች እና ወደ ስቶር መመለሻ'
+                  : 'Empty Bottles Given to Customers & Store Returns'}
+              </h2>
+              <p className="text-xs text-slate-600">
+                {language === 'am'
+                  ? 'ለደንበኛ የተሰጠ ወይም ወደ ስቶር የሚመለስ ባዶ ጠርሙስ እና ሳጥን ይመዝግቡ።'
+                  : 'Track empty bottles loaned to customers (Partial / Full Return) or returned from Bar to Store.'}
+              </p>
+            </div>
             <button
               type="button"
               onClick={handleOpenBottleReturnModal}
-              className="px-3 py-1.5 bg-slate-900 text-amber-400 text-xs font-bold rounded-lg cursor-pointer no-print"
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white text-xs font-bold rounded-lg cursor-pointer no-print"
             >
-              {language === 'am' ? '+ ለደንበኛ የተሰጠ መዝግብ' : '+ Record Customer Loan'}
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{language === 'am' ? '+ የጠርሙስ ውሰት / መመለሻ መዝግብ' : '+ Record Loan / Store Return'}</span>
             </button>
           </div>
-          <div className="overflow-x-auto max-h-80 overflow-y-auto">
+          <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+              <thead className="sticky top-0 bg-[#F8FAFC] border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
                 <tr>
                   <th className="py-2.5 px-4">Date</th>
                   <th className="py-2.5 px-4">Customer</th>
@@ -802,7 +1005,7 @@ export const BarModule: React.FC = () => {
                     const returned = b.returnedQty ?? 0;
                     const progress = b.returnStatus ?? 'Pending';
                     return (
-                      <tr key={b.id} className="hover:bg-slate-50">
+                      <tr key={b.id} className="hover:bg-amber-50/40">
                         <td className="py-2.5 px-4 tabular-nums">
                           {formatDisplayDate(b.date, calendarMode, language)}
                         </td>
@@ -815,9 +1018,9 @@ export const BarModule: React.FC = () => {
                           <span
                             className={
                               progress === 'Full Return'
-                                ? 'text-emerald-700'
+                                ? 'text-[#2E5A3D]'
                                 : progress === 'Partial Return'
-                                ? 'text-amber-700'
+                                ? 'text-[#D97706]'
                                 : 'text-rose-700'
                             }
                           >
@@ -826,7 +1029,7 @@ export const BarModule: React.FC = () => {
                         </td>
                         <td className="py-2.5 px-4 text-right no-print">
                           {progress === 'Full Return' ? (
-                            <span className="text-emerald-700 font-semibold">
+                            <span className="text-[#2E5A3D] font-semibold">
                               {language === 'am' ? 'ተመልሷል' : 'Completed'}
                             </span>
                           ) : (
@@ -845,7 +1048,7 @@ export const BarModule: React.FC = () => {
                                 onClick={() =>
                                   updateBottleReturnProgress({ entryId: b.id, action: 'full' })
                                 }
-                                className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded cursor-pointer whitespace-nowrap"
+                                className="px-2.5 py-1 bg-[#4D7C5B] hover:bg-[#3B6448] text-white font-bold rounded cursor-pointer whitespace-nowrap"
                               >
                                 {language === 'am' ? 'ተመለሰ በሙሉ' : 'Full Return'}
                               </button>
@@ -862,178 +1065,12 @@ export const BarModule: React.FC = () => {
         </div>
       )}
 
-      {/* Toggleable Bar Shelf Balance (barQty) */}
-      {showShelfBalance && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-sm font-bold text-slate-900">
-              {language === 'am' ? 'የባር መደርደሪያ ክምችት (Bar Shelf)' : 'Bar Shelf Balance'}
-            </span>
-            <TableExportBar
-              onExportCsv={() =>
-                exportToCSV(
-                  `bar-shelf-balance-${todayISO}`,
-                  ['Item', 'Unit', 'Bar Shelf (barQty)', 'Main Store'],
-                  barInventoryItems.map((item) => [
-                    item.name,
-                    item.unit,
-                    item.barQty ?? 0,
-                    item.quantity,
-                  ])
-                )
-              }
-            />
-          </div>
-          <div className="overflow-x-auto max-h-80 overflow-y-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
-                <tr>
-                  <th className="py-2.5 px-4">Item</th>
-                  <th className="py-2.5 px-4 text-right">Bar Shelf (barQty)</th>
-                  <th className="py-2.5 px-4 text-right">Main Store</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {barInventoryItems.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-4 font-semibold text-slate-900">
-                      {language === 'am' ? item.amharicName || item.name : item.name}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-950">
-                      {item.barQty ?? 0} {item.unit}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600">
-                      {item.quantity} {item.unit}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Toggleable Bar Bonos Log */}
-      {showSalesLog && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-sm font-bold text-slate-900">
-              {language === 'am' ? 'የባር ቦኖ ሽያጭ ታሪክ' : 'Bar Bono Sales Log'}
-            </span>
-            <TableExportBar
-              onExportCsv={() =>
-                exportToCSV(
-                  `bar-bonos-${todayISO}`,
-                  ['Bono #', 'Date', 'Beverage', 'Qty', 'Payment', 'Cashier Status', 'Void Reason', 'Total (ETB)'],
-                  db.barSales.map((s) => [
-                    s.bonoNumber ?? s.id,
-                    s.date,
-                    s.itemName,
-                    s.quantity,
-                    s.isCredit ? `Credit (${s.creditParty ?? 'Customer'})` : s.paymentMethod,
-                    s.cashierStatus ?? 'Synced with Cashier',
-                    s.voidReason ?? '',
-                    s.totalAmount,
-                  ])
-                )
-              }
-            />
-          </div>
-          <div className="overflow-x-auto max-h-80 overflow-y-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
-                <tr>
-                  <th className="py-2.5 px-4">Bono #</th>
-                  <th className="py-2.5 px-4">Date</th>
-                  <th className="py-2.5 px-4">Beverage</th>
-                  <th className="py-2.5 px-4 text-right">Qty</th>
-                  <th className="py-2.5 px-4">Status</th>
-                  <th className="py-2.5 px-4 text-right">Total (ETB)</th>
-                  <th className="py-2.5 px-4 text-right no-print">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {db.barSales.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-500">
-                      {language === 'am' ? 'ምንም የባር ሽያጭ አልተመዘገበም።' : 'No bar sales recorded yet.'}
-                    </td>
-                  </tr>
-                ) : (
-                  db.barSales.slice(0, 50).map((s) => {
-                    const status = s.cashierStatus ?? 'Synced with Cashier';
-                    const isVoided = Boolean(s.voided || status === 'Voided');
-                    return (
-                      <tr key={s.id} className={`hover:bg-slate-50 ${isVoided ? 'opacity-65' : ''}`}>
-                        <td className="py-2.5 px-4 font-mono font-bold text-slate-900">
-                          {s.bonoNumber || s.id.toUpperCase()}
-                        </td>
-                        <td className="py-2.5 px-4 tabular-nums">
-                          {formatDisplayDate(s.date, calendarMode, language)}
-                        </td>
-                        <td className="py-2.5 px-4 font-semibold text-slate-900">
-                          {s.itemName}
-                          {s.isCredit && (
-                            <div className="text-[11px] text-amber-700 font-normal">
-                              Credit · {s.creditParty || 'Customer'}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                          {s.quantity}
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <div
-                            className={`font-semibold ${
-                              isVoided
-                                ? 'text-rose-700'
-                                : status === 'Synced with Cashier'
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
-                            }`}
-                          >
-                            {status}
-                          </div>
-                          {s.voidReason && (
-                            <div className="text-[11px] text-rose-700">Reason: {s.voidReason}</div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-emerald-700">
-                          {formatETB(s.totalAmount)}
-                        </td>
-                        <td className="py-2.5 px-4 text-right no-print">
-                          {!isVoided ? (
-                            <button
-                              type="button"
-                              disabled={todayLocked}
-                              onClick={() => {
-                                setVoidTarget(s);
-                                setVoidReason('');
-                              }}
-                              className="px-2.5 py-1 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 font-bold rounded cursor-pointer disabled:opacity-45"
-                            >
-                              {language === 'am' ? 'ሰርዝ' : 'Void'}
-                            </button>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
       {/* Request Drinks from Store Modal */}
       {showRequestModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-950">
+              <h3 className="text-base font-bold text-slate-900">
                 {language === 'am' ? 'ከስቶር መጠጥ መጠየቂያ' : 'Request Drinks from Store'}
               </h3>
               <button
@@ -1097,7 +1134,7 @@ export const BarModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {language === 'am' ? 'ጥያቄ ላክ' : 'Send to Storekeeper'}
                 </button>
@@ -1109,10 +1146,10 @@ export const BarModule: React.FC = () => {
 
       {/* Broken Bottles / Wastage Modal */}
       {showWastageModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-950">
+              <h3 className="text-base font-bold text-slate-900">
                 {language === 'am' ? 'የተሰበረ ጠርሙስ / ብልሽት መመዝገቢያ' : 'Record Broken Bottles / Bar Wastage'}
               </h3>
               <button
@@ -1152,7 +1189,7 @@ export const BarModule: React.FC = () => {
                       onClick={() => setWasteReason(r)}
                       className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer ${
                         wasteReason === r
-                          ? 'bg-slate-900 text-amber-400 border-slate-900'
+                          ? 'bg-[#D97706] text-white border-[#D97706]'
                           : 'bg-white text-slate-700 border-slate-300'
                       }`}
                     >
@@ -1206,12 +1243,12 @@ export const BarModule: React.FC = () => {
         </div>
       )}
 
-      {/* Bottle Loan / Return Modal (Customer or Bar -> Store) */}
+      {/* Bottle Loan / Return Modal */}
       {showBottleReturnModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-950">
+              <h3 className="text-base font-bold text-slate-900">
                 {language === 'am' ? 'የጠርሙስ ውሰት እና መመለሻ' : 'Empty Bottle Loan / Store Return'}
               </h3>
               <button
@@ -1229,7 +1266,7 @@ export const BarModule: React.FC = () => {
                   onClick={() => setRetSide('Customer')}
                   className={`py-2 px-3 rounded-lg font-bold border cursor-pointer ${
                     retSide === 'Customer'
-                      ? 'bg-slate-900 text-amber-400 border-slate-900'
+                      ? 'bg-[#D97706] text-white border-[#D97706]'
                       : 'bg-white text-slate-700 border-slate-300'
                   }`}
                 >
@@ -1240,7 +1277,7 @@ export const BarModule: React.FC = () => {
                   onClick={() => setRetSide('Bar')}
                   className={`py-2 px-3 rounded-lg font-bold border cursor-pointer ${
                     retSide === 'Bar'
-                      ? 'bg-slate-900 text-amber-400 border-slate-900'
+                      ? 'bg-[#D97706] text-white border-[#D97706]'
                       : 'bg-white text-slate-700 border-slate-300'
                   }`}
                 >
@@ -1307,7 +1344,7 @@ export const BarModule: React.FC = () => {
                         onClick={() => setRetUnit(u)}
                         className={`flex-1 py-2.5 rounded-lg font-semibold border cursor-pointer ${
                           retUnit === u
-                            ? 'bg-slate-900 text-amber-400 border-slate-900'
+                            ? 'bg-[#D97706] text-white border-[#D97706]'
                             : 'bg-white text-slate-700 border-slate-300'
                         }`}
                       >
@@ -1338,7 +1375,7 @@ export const BarModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-[#4D7C5B] hover:bg-[#3B6448] text-white font-bold rounded-lg cursor-pointer"
                 >
                   {retSide === 'Customer'
                     ? language === 'am'
@@ -1356,10 +1393,10 @@ export const BarModule: React.FC = () => {
 
       {/* Void Bar Bono Modal (Mandatory Reason) */}
       {voidTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
-          <div className="bg-white border border-rose-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-950">
+              <h3 className="text-base font-bold text-slate-900">
                 {language === 'am'
                   ? `የባር ቦኖ መሰረዣ (${voidTarget.bonoNumber || voidTarget.id})`
                   : `Void Bar Bono (${voidTarget.bonoNumber || voidTarget.id})`}
@@ -1435,4 +1472,3 @@ export const BarModule: React.FC = () => {
     </div>
   );
 };
-

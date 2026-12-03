@@ -66,7 +66,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       bar: 'Bar (ባር)',
       kitchen: 'Kitchen (ኪችን)',
       finance: 'Finance (ፋይናንስ)',
-      audit: 'Audit (ኦዲት)',
+      audit: 'Administration (አድሚንስትሬሽን)',
     },
     roles: {
       owner: 'Owner',
@@ -77,6 +77,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       cashier: 'Cashier (ካሸር)',
       waiter: 'Service Staff',
       kitchen: 'Kitchen Staff (ኪችን)',
+      audit: 'Administration (አድሚንስትሬሽን)',
       itadmin: 'System Admin',
     },
     calendar: {
@@ -128,7 +129,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       bar: 'ባር (Bar)',
       kitchen: 'ኪችን (Kitchen)',
       finance: 'ፋይናንስ (Finance)',
-      audit: 'ኦዲት (Audit)',
+      audit: 'አድሚንስትሬሽን (Administration)',
     },
     roles: {
       owner: 'ባለቤት',
@@ -139,6 +140,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       cashier: 'ካሸር',
       waiter: 'አስተናጋጅ',
       kitchen: 'ኪችን',
+      audit: 'አድሚንስትሬሽን',
       itadmin: 'ሲስተም አድሚን',
     },
     calendar: {

@@ -1,7 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Boxes,
   Check,
   ClipboardCheck,
   Eye,
@@ -12,7 +11,6 @@ import {
   Repeat,
   Search,
   Send,
-  ShieldCheck,
   Wrench,
   X,
 } from 'lucide-react';
@@ -28,8 +26,6 @@ import { formatDisplayDate, formatETB, getTodayISO } from '../../utils/ethiopian
 import { exportToCSV } from '../../utils/exportUtils';
 import { PrintHeader } from '../common/PrintHeader';
 import { TableExportBar } from '../common/TableExportBar';
-
-type StoreTab = 'stock' | 'crates' | 'assets';
 
 const TARGET_DEPARTMENTS: IssueDepartment[] = [
   'Bar',
@@ -92,6 +88,8 @@ export const StoreModule: React.FC = () => {
     db,
     language,
     calendarMode,
+    registerHeaderTasks,
+    activeTaskId,
     receiveStorePurchase,
     fulfillRequisition,
     rejectRequisition,
@@ -106,9 +104,6 @@ export const StoreModule: React.FC = () => {
   } = useHotel();
 
   const todayISO = getTodayISO();
-
-  // Active Storekeeper tab (Stock | Empty Crates | Fixed Assets Register)
-  const [activeTab, setActiveTab] = useState<StoreTab>('stock');
 
   // Consumable items vs Fixed Assets separation
   const consumableInventory = useMemo(
@@ -213,6 +208,43 @@ export const StoreModule: React.FC = () => {
     () => db.bottleReturns.filter((b) => b.status === 'Pending Store Confirmation'),
     [db.bottleReturns]
   );
+
+  useEffect(() => {
+    registerHeaderTasks(
+      'store',
+      [
+        {
+          id: 'receive_stock',
+          label: language === 'am' ? 'እቃ መቀበል እና ማተሳሰብ' : 'Receive Stock & Reconcile',
+          badge: pendingPurchases.length > 0 ? pendingPurchases.length : undefined,
+        },
+        {
+          id: 'issue_dept',
+          label: language === 'am' ? 'ለክፍሎች እቃ ማውጣት' : 'Issue to Departments',
+          badge: pendingDeptRequests.length > 0 ? pendingDeptRequests.length : undefined,
+        },
+        {
+          id: 'crates_bottles',
+          label: language === 'am' ? 'ባዶ ሳጥኖች እና ጠርሙሶች' : 'Empty Crates & Bottles',
+          badge:
+            pendingBottleConfirmations.length > 0 ? pendingBottleConfirmations.length : undefined,
+        },
+        {
+          id: 'reconcile_assets',
+          label: language === 'am' ? 'ስቶክ እና ቋሚ ንብረቶች' : 'Stock Ledger & Fixed Assets',
+        },
+      ],
+      'receive_stock'
+    );
+  }, [
+    registerHeaderTasks,
+    language,
+    pendingPurchases.length,
+    pendingDeptRequests.length,
+    pendingBottleConfirmations.length,
+  ]);
+
+  const currentTask = activeTaskId || 'receive_stock';
 
   const issueCandidates = useMemo(() => {
     if (issueDept === 'Bar') {
@@ -532,102 +564,38 @@ export const StoreModule: React.FC = () => {
         reportSubtitle={`As of ${formatDisplayDate(todayISO, calendarMode, language)}`}
       />
 
-      {/* Header + 3-Register Switch */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
-        <div className="h-1 bg-amber-500" />
-        <div className="p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
-                <Boxes className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold text-slate-950">
-                  {language === 'am'
-                    ? 'ስቶር ኪፐር — ስቶክ፣ ባዶ ሳጥኖች እና ቋሚ ንብረቶች'
-                    : 'Main Store — Stock, Empty Crates & Fixed Assets'}
-                </h1>
-                <p className="text-xs text-slate-500">
-                  {language === 'am'
-                    ? 'የዕለት ተዕለት ስቶክ፣ ባዶ ሳጥኖች/ጠርሙሶች እና የሆቴሉ ቋሚ ንብረቶች መዝገብ'
-                    : 'Consumable stock receipts & issues, empty crates/bottles ledger & fixed assets register'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowRequestOwner(true)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Send className="w-4 h-4" />
-                <span>{language === 'am' ? 'ከባለቤቱ እቃ ጠይቅ' : 'Request Stock from Owner'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowAddAssetModal(true)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-4 h-4 text-amber-400" />
-                <span>{language === 'am' ? 'ቋሚ ንብረት መዝግብ' : 'Register Fixed Asset'}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* 3-Register Navigation Tabs */}
-          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() => setActiveTab('stock')}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'stock'
-                  ? 'bg-slate-900 text-amber-400 border-slate-900'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <Boxes className="w-4 h-4" />
-              <span>
-                {language === 'am'
-                  ? `ስቶክ እና እንቅስቃሴ (${consumableInventory.length})`
-                  : `Store Stock (${consumableInventory.length})`}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('crates')}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'crates'
-                  ? 'bg-slate-900 text-amber-400 border-slate-900'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <Repeat className="w-4 h-4" />
-              <span>
-                {language === 'am'
-                  ? `ባዶ ሳጥኖች እና ጠርሙሶች (${crateSummary.totalOpenCrates} ሳጥን · ${crateSummary.totalOpenBottles} ጠርሙስ)`
-                  : `Empty Crates & Bottles (${crateSummary.totalOpenCrates} Crates)`}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('assets')}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'assets'
-                  ? 'bg-slate-900 text-amber-400 border-slate-900'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4" />
-              <span>
-                {language === 'am'
-                  ? `ቋሚ ንብረቶች መዝገብ (${fixedAssets.length})`
-                  : `Fixed Assets Register (${fixedAssets.length})`}
-              </span>
-            </button>
-          </div>
+      {/* Light Quick-Action Bar */}
+      <div className="bg-white border border-amber-200/80 rounded-xl px-5 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-wrap items-center justify-between gap-3 no-print">
+        <div className="text-xs text-slate-600">
+          <span className="font-bold text-slate-900">
+            {language === 'am'
+              ? 'ዋና ስቶር — ስቶክ፣ ባዶ ሳጥኖች እና ቋሚ ንብረቶች'
+              : 'Main Store — Stock, Empty Crates & Fixed Assets'}
+          </span>
+          <span className="hidden sm:inline text-slate-400"> · </span>
+          <span className="hidden sm:inline">
+            {language === 'am'
+              ? 'ከላይ ያሉትን የተግባር ቁልፎች በመጠቀም ይስሩ'
+              : 'Switch workflows directly from the Hero Header task buttons above'}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowRequestOwner(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>{language === 'am' ? 'ከባለቤቱ እቃ ጠይቅ' : 'Request Stock from Owner'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddAssetModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#4D7C5B] hover:bg-[#2E5A3D] rounded-lg cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{language === 'am' ? 'ቋሚ ንብረት መዝግብ' : 'Register Fixed Asset'}</span>
+          </button>
         </div>
       </div>
 
@@ -708,14 +676,11 @@ export const StoreModule: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* TAB 1: STORE STOCK & OPERATIONS (ስቶክ እና እንቅስቃሴ)                 */}
+      {/* TASK 1: RECEIVE STOCK & RECONCILE WITH OWNER                        */}
       {/* =================================================================== */}
-      {activeTab === 'stock' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Column 1: Receive Purchased Stock + Owner Reconciliation */}
-            <div className="space-y-6">
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      {currentTask === 'receive_stock' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <div className="flex items-center gap-2">
                     <PackageCheck className="w-5 h-5 text-emerald-700" />
@@ -764,7 +729,7 @@ export const StoreModule: React.FC = () => {
                                 : r.error ?? 'Error',
                             });
                           }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0 no-print"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white text-xs font-bold rounded-lg cursor-pointer shrink-0 no-print"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>{language === 'am' ? 'ተቀበል' : 'Receive into Store'}</span>
@@ -881,16 +846,20 @@ export const StoreModule: React.FC = () => {
                       setRecPhysicalVal('');
                     }
                   }}
-                  className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold rounded-lg cursor-pointer no-print"
+                  className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 text-white text-xs font-bold rounded-lg cursor-pointer no-print transition-colors"
                 >
                   {language === 'am' ? 'ሂሳብ ለባለቤቱ አቅርብ' : 'Submit Reconciliation to Owner'}
                 </button>
               </div>
-            </div>
+        </div>
+      )}
 
-            {/* Column 2: Issue to Bar, Kitchen & Jebena Buna */}
-            <div className="space-y-6">
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      {/* =================================================================== */}
+      {/* TASK 2: ISSUE TO DEPARTMENTS (ባር / ኪችን / ጀበና ቡና)                 */}
+      {/* =================================================================== */}
+      {currentTask === 'issue_dept' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <h2 className="text-base font-bold text-slate-950">
                     {language === 'am'
@@ -945,7 +914,7 @@ export const StoreModule: React.FC = () => {
                                   : r.error ?? 'Error',
                               });
                             }}
-                            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold rounded-lg cursor-pointer"
+                            className="px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer"
                           >
                             {language === 'am' ? 'ስጥ (Issue)' : 'Issue'}
                           </button>
@@ -994,10 +963,10 @@ export const StoreModule: React.FC = () => {
                           setIssueDept(dept);
                           setIssueItemId('');
                         }}
-                        className={`px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                        className={`px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
                           issueDept === dept
-                            ? 'bg-slate-900 text-amber-400 border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            ? 'bg-[#D97706] text-white border-[#D97706]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
                         }`}
                       >
                         {dept}
@@ -1056,15 +1025,20 @@ export const StoreModule: React.FC = () => {
 
                   <button
                     type="submit"
-                    className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold rounded-xl cursor-pointer"
+                    className="w-full py-3 bg-[#D97706] hover:bg-amber-700 text-white text-sm font-bold rounded-xl cursor-pointer transition-colors"
                   >
                     {language === 'am' ? `ወደ ${issueDept} አውጣ` : `Issue Stock to ${issueDept}`}
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
+        </div>
+      )}
 
+      {/* =================================================================== */}
+      {/* TASK 4 PART A: STOCK BALANCE & MOVEMENTS (under reconcile_assets)   */}
+      {/* =================================================================== */}
+      {currentTask === 'reconcile_assets' && (
+        <div className="space-y-6">
           {/* Main Store Consumable Stock Balance (Category LOV + Search + CSV) */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
@@ -1274,9 +1248,9 @@ export const StoreModule: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* TAB 2: EMPTY CRATES & BOTTLES (ባዶ ሳጥኖች እና ጠርሙሶች)                */}
+      {/* TASK 3: EMPTY CRATES & BOTTLES (ባዶ ሳጥኖች እና ጠርሙሶች)                */}
       {/* =================================================================== */}
-      {activeTab === 'crates' && (
+      {currentTask === 'crates_bottles' && (
         <div className="space-y-6">
           {/* Empty Crates Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1385,8 +1359,8 @@ export const StoreModule: React.FC = () => {
                         }}
                         className={`px-3 py-2 rounded-lg font-bold border text-center cursor-pointer transition-colors ${
                           bottlePartyType === side.type
-                            ? 'bg-slate-900 text-amber-400 border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            ? 'bg-[#D97706] text-white border-[#D97706]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
                         }`}
                       >
                         {language === 'am' ? side.labelAm : side.labelEn}
@@ -1459,10 +1433,10 @@ export const StoreModule: React.FC = () => {
                           key={u}
                           type="button"
                           onClick={() => setBottleUnit(u)}
-                          className={`flex-1 py-2 rounded-lg font-semibold border cursor-pointer ${
+                          className={`flex-1 py-2 rounded-lg font-semibold border cursor-pointer transition-colors ${
                             bottleUnit === u
-                              ? 'bg-slate-900 text-amber-400 border-slate-900'
-                              : 'bg-white text-slate-700 border-slate-300'
+                              ? 'bg-[#4D7C5B] text-white border-[#4D7C5B]'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50/60'
                           }`}
                         >
                           {u === 'Crate' ? (language === 'am' ? 'ሳጥን' : 'Crate') : language === 'am' ? 'ጠርሙስ' : 'Bottle'}
@@ -1482,7 +1456,7 @@ export const StoreModule: React.FC = () => {
 
                 <button
                   type="submit"
-                  className="w-full py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-lg cursor-pointer"
+                  className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer transition-colors"
                 >
                   {language === 'am' ? 'በባዶ ሳጥን መዝገብ አስገባ' : 'Record Crate / Bottle Entry'}
                 </button>
@@ -1514,10 +1488,10 @@ export const StoreModule: React.FC = () => {
                         key={tab.id}
                         type="button"
                         onClick={() => setBottleSideFilter(tab.id)}
-                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer ${
+                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors ${
                           bottleSideFilter === tab.id
-                            ? 'bg-slate-900 text-amber-400 border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-300'
+                            ? 'bg-[#D97706] text-white border-[#D97706]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
                         }`}
                       >
                         {language === 'am' ? tab.am : tab.en}
@@ -1707,9 +1681,9 @@ export const StoreModule: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* TAB 3: FIXED ASSETS REGISTER (ቋሚ ንብረቶች መዝገብ)                       */}
+      {/* TASK 4 PART B: FIXED ASSETS REGISTER (ቋሚ ንብረቶች መዝገብ)             */}
       {/* =================================================================== */}
-      {activeTab === 'assets' && (
+      {currentTask === 'reconcile_assets' && (
         <div className="space-y-6">
           {/* Fixed Assets Summary Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1811,7 +1785,7 @@ export const StoreModule: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowAddAssetModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold rounded-lg cursor-pointer no-print whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white text-xs font-bold rounded-lg cursor-pointer no-print whitespace-nowrap transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{language === 'am' ? 'አዲስ ንብረት' : 'Add Asset'}</span>
@@ -1945,9 +1919,9 @@ export const StoreModule: React.FC = () => {
 
       {/* Request Replenishment Modal */}
       {showRequestOwner && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-md w-full overflow-hidden">
+            <div className="px-6 py-4 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-950">
                 {language === 'am' ? 'ከባለቤቱ እቃ መጠየቂያ' : 'Request Stock from Owner'}
               </h3>
@@ -1959,7 +1933,7 @@ export const StoreModule: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleRequestOwnerSubmit} className="space-y-3 text-xs">
+            <form onSubmit={handleRequestOwnerSubmit} className="p-6 space-y-3 text-xs">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   {language === 'am' ? 'እቃ ይምረጡ' : 'Select Item'}
@@ -2011,7 +1985,7 @@ export const StoreModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {language === 'am' ? 'ጥያቄ ላክ' : 'Send Request'}
                 </button>
@@ -2023,9 +1997,9 @@ export const StoreModule: React.FC = () => {
 
       {/* Register Fixed Asset Modal (LOV Driven) */}
       {showAddAssetModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-lg w-full overflow-hidden">
+            <div className="px-6 py-4 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-950">
                 {language === 'am' ? 'አዲስ ቋሚ ንብረት መመዝገቢያ' : 'Register New Fixed Asset'}
               </h3>
@@ -2037,7 +2011,7 @@ export const StoreModule: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleAddFixedAssetSubmit} className="space-y-3 text-xs">
+            <form onSubmit={handleAddFixedAssetSubmit} className="p-6 space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -2203,7 +2177,7 @@ export const StoreModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer"
                 >
                   {language === 'am' ? 'ንብረቱን መዝግብ' : 'Save Fixed Asset'}
                 </button>
@@ -2215,9 +2189,9 @@ export const StoreModule: React.FC = () => {
 
       {/* Update Fixed Asset Status / Location Modal */}
       {editingAsset && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-md w-full overflow-hidden">
+            <div className="px-6 py-4 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-950">
                   {language === 'am' ? 'የቋሚ ንብረት ሁኔታ ማዘመኛ' : 'Update Fixed Asset'}
@@ -2235,7 +2209,7 @@ export const StoreModule: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSaveEditAsset} className="space-y-3 text-xs">
+            <form onSubmit={handleSaveEditAsset} className="p-6 space-y-3 text-xs">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   {language === 'am' ? 'ሁኔታ (LOV)' : 'Status (LOV)'}
@@ -2310,7 +2284,7 @@ export const StoreModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {language === 'am' ? 'አዘምን' : 'Save Update'}
                 </button>

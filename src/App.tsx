@@ -97,9 +97,9 @@ const AuthenticatedApp: React.FC = () => {
 
   if (!authReady || (workspaceLoading && !authError)) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6">
-        <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 shadow-lg flex items-center gap-3 text-sm font-medium text-slate-900">
-          <div className="w-5 h-5 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="bg-white border border-amber-200/80 rounded-2xl px-6 py-5 shadow-sm flex items-center gap-3.5 text-sm font-medium text-slate-900">
+          <div className="w-5 h-5 border-2 border-amber-600 border-t-transparent rounded-full animate-spin" />
           <span>
             {language === 'am'
               ? 'ሲዳማ ረድኤት ሆቴል — በመገናኘት ላይ...'

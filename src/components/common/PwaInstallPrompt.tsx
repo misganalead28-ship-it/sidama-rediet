@@ -48,10 +48,10 @@ export function PwaInstallPrompt() {
 
   return (
     <aside
-      className="fixed inset-x-3 bottom-3 z-[100] mx-auto flex max-w-xl items-start gap-3 rounded-xl border border-emerald-900/10 bg-white p-4 shadow-xl sm:inset-x-auto sm:bottom-5"
+      className="fixed inset-x-3 bottom-3 z-[100] mx-auto flex max-w-xl items-start gap-3 rounded-xl border border-amber-200 bg-white p-4 shadow-xl sm:inset-x-auto sm:bottom-5"
       aria-label="Install Sidama Rediet Hotel"
     >
-      <div className="mt-0.5 rounded-lg bg-emerald-900 p-2 text-white" aria-hidden="true">
+      <div className="mt-0.5 rounded-lg bg-amber-50 border border-amber-200 p-2 text-[#D97706]" aria-hidden="true">
         <Download size={18} />
       </div>
       <div className="min-w-0 flex-1">
@@ -65,7 +65,7 @@ export function PwaInstallPrompt() {
           <button
             type="button"
             onClick={install}
-            className="mt-3 inline-flex min-h-10 items-center justify-center rounded-lg bg-emerald-900 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2"
+            className="mt-3 inline-flex min-h-10 items-center justify-center rounded-lg bg-[#D97706] px-4 text-sm font-semibold text-white transition-colors hover:bg-amber-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D97706] focus-visible:ring-offset-2 cursor-pointer"
           >
             Install app
           </button>
@@ -74,7 +74,7 @@ export function PwaInstallPrompt() {
       <button
         type="button"
         onClick={() => setDismissed(true)}
-        className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+        className="rounded-md p-1 text-slate-500 hover:bg-amber-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D97706] cursor-pointer"
         aria-label="Dismiss install instructions"
       >
         <X size={18} />

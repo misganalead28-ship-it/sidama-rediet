@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   BookOpen,
@@ -8,7 +8,6 @@ import {
   Eye,
   EyeOff,
   FileText,
-  Landmark,
   Lock,
   Plus,
   Printer,
@@ -39,8 +38,7 @@ import { computePayrollLine, round2 } from '../../utils/payrollTax';
 import { PrintHeader } from '../common/PrintHeader';
 import { TableExportBar } from '../common/TableExportBar';
 
-type FinanceSection = 'accounting' | 'handovers' | 'payroll' | 'transactions';
-type AccountingView = 'journal' | 'ledger' | 'trial_balance';
+type LedgerSubView = 'ledger' | 'trial_balance';
 
 const INCOME_CATEGORIES: IncomeCategory[] = [
   'Food Sales',
@@ -90,6 +88,8 @@ export const FinanceModule: React.FC = () => {
     language,
     calendarMode,
     permissions,
+    registerHeaderTasks,
+    activeTaskId,
     isDateLocked,
     receiveCashierHandover,
     submitFinanceToOwner,
@@ -107,8 +107,7 @@ export const FinanceModule: React.FC = () => {
   const todayISO = getTodayISO();
   const todayLocked = isDateLocked(todayISO);
 
-  const [section, setSection] = useState<FinanceSection>('accounting');
-  const [accountingView, setAccountingView] = useState<AccountingView>('journal');
+  const [ledgerSubView, setLedgerSubView] = useState<LedgerSubView>('ledger');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Owner submission state
@@ -298,6 +297,34 @@ export const FinanceModule: React.FC = () => {
     [db.cashierHandovers]
   );
 
+  useEffect(() => {
+    registerHeaderTasks(
+      'finance',
+      [
+        {
+          id: 'journal',
+          label: language === 'am' ? 'ጆርናል እና ገቢ/ወጪ' : 'Journal & Transactions',
+        },
+        {
+          id: 'ledger_tb',
+          label: language === 'am' ? 'ሌጀር እና ትሪያል ባላንስ' : 'Ledger & Trial Balance',
+        },
+        {
+          id: 'payroll',
+          label: language === 'am' ? 'ደሞዝ እና ብድር' : 'Payroll & Staff Loans',
+        },
+        {
+          id: 'handovers',
+          label: language === 'am' ? 'የካሸር እና ባለቤት ርክክብ' : 'Cashier & Owner Handovers',
+          badge: pendingHandovers.length > 0 ? pendingHandovers.length : undefined,
+        },
+      ],
+      'journal'
+    );
+  }, [registerHeaderTasks, language, pendingHandovers.length]);
+
+  const currentTask = activeTaskId || 'journal';
+
   const updateAdjustment = (
     employeeId: string,
     field: 'overtimeBonus' | 'penaltiesAbsences',
@@ -446,8 +473,8 @@ export const FinanceModule: React.FC = () => {
     });
   };
 
-  const handleExportAccounting = () => {
-    if (accountingView === 'journal') {
+  const handleExportAccounting = (view: 'journal' | LedgerSubView) => {
+    if (view === 'journal') {
       exportToCSV(
         `sidama-rediet-journal-${todayISO}`,
         ['Date', 'Ref #', 'Description', 'Debit Account', 'Credit Account', 'Amount (ETB)'],
@@ -460,7 +487,7 @@ export const FinanceModule: React.FC = () => {
           j.amount,
         ])
       );
-    } else if (accountingView === 'ledger') {
+    } else if (view === 'ledger') {
       exportToCSV(
         `sidama-rediet-general-ledger-${todayISO}`,
         ['Account', 'Type', 'Total Debit (ETB)', 'Total Credit (ETB)', 'Net Balance (ETB)'],
@@ -491,52 +518,6 @@ export const FinanceModule: React.FC = () => {
         reportSubtitle={`As of ${formatDisplayDate(todayISO, calendarMode, language)}`}
       />
 
-      {/* Header */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
-        <div className="h-1 bg-amber-500" />
-        <div className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
-              <Landmark className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-slate-950">
-                {language === 'am' ? 'ፋይናንስ (Finance)' : 'Finance'}
-              </h1>
-              <p className="text-xs text-slate-500">
-                {language === 'am'
-                  ? 'ጆርናል፣ ሌጀር፣ ትሪያል ባላንስ · የሰራተኞች ደሞዝ እና ብድር · ከካሸር መረከብ እና ለባለቤት ማስረከብ'
-                  : 'Journal, Ledger & Trial Balance · Payroll & Loans · Cashier Handover & Owner Submission'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { id: 'accounting', en: 'Accounting Records', am: 'የሂሳብ መዝገቦች' },
-                { id: 'handovers', en: `Handovers (${pendingHandovers.length})`, am: `ርክክብ (${pendingHandovers.length})` },
-                { id: 'payroll', en: 'Payroll & Staff', am: 'ደሞዝ እና ሰራተኞች' },
-                { id: 'transactions', en: 'Transactions', am: 'ገቢ እና ወጪ' },
-              ] as const
-            ).map((btn) => (
-              <button
-                key={btn.id}
-                type="button"
-                onClick={() => setSection(btn.id)}
-                className={`px-4 py-2.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
-                  section === btn.id
-                    ? 'bg-slate-900 text-amber-400 border-slate-900'
-                    : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                {language === 'am' ? btn.am : btn.en}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
       {todayLocked && (
         <div className="px-4 py-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs font-medium flex items-center gap-2.5 no-print">
           <Lock className="w-4 h-4 text-amber-700 shrink-0" />
@@ -563,41 +544,21 @@ export const FinanceModule: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 1: ACCOUNTING RECORDS (Journal / Ledger / Trial Balance) */}
-      {section === 'accounting' && (
+      {/* TASK 1: DOUBLE-ENTRY JOURNAL */}
+      {currentTask === 'journal' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 no-print">
-            <div className="flex flex-wrap items-center gap-2">
-              <BookOpen className="w-4 h-4 text-amber-600" />
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { id: 'journal', en: 'Journal', am: 'ጆርናል (Journal)' },
-                    { id: 'ledger', en: 'General Ledger', am: 'ሌጀር (Ledger)' },
-                    { id: 'trial_balance', en: 'Trial Balance', am: 'ትሪያል ባላንስ (Trial Balance)' },
-                  ] as const
-                ).map((v) => (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => setAccountingView(v.id)}
-                    className={`px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
-                      accountingView === v.id
-                        ? 'bg-slate-900 text-amber-400 border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
-                    }`}
-                  >
-                    {language === 'am' ? v.am : v.en}
-                  </button>
-                ))}
-              </div>
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-[#D97706]" />
+              <span className="text-sm font-bold text-slate-950">
+                {language === 'am' ? 'የሁለትዮሽ ጆርናል (Double-Entry Journal)' : 'Double-Entry Journal'}
+              </span>
             </div>
 
-            <TableExportBar onExportCsv={handleExportAccounting} />
+            <TableExportBar onExportCsv={() => handleExportAccounting('journal')} />
           </div>
 
-          {accountingView === 'journal' && (
-            <div className="overflow-x-auto">
+          <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
@@ -640,10 +601,43 @@ export const FinanceModule: React.FC = () => {
                   )}
                 </tbody>
               </table>
-            </div>
-          )}
+          </div>
+        </div>
+      )}
 
-          {accountingView === 'ledger' && (
+      {/* TASK 2: GENERAL LEDGER & TRIAL BALANCE */}
+      {currentTask === 'ledger_tb' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 no-print">
+            <div className="flex flex-wrap items-center gap-2">
+              <BookOpen className="w-4 h-4 text-[#D97706]" />
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'ledger', en: 'General Ledger', am: 'ሌጀር (Ledger)' },
+                    { id: 'trial_balance', en: 'Trial Balance', am: 'ትሪያል ባላንስ (Trial Balance)' },
+                  ] as const
+                ).map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setLedgerSubView(v.id)}
+                    className={`px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                      ledgerSubView === v.id
+                        ? 'bg-[#D97706] text-white border-[#D97706]'
+                        : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-amber-50'
+                    }`}
+                  >
+                    {language === 'am' ? v.am : v.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <TableExportBar onExportCsv={() => handleExportAccounting(ledgerSubView)} />
+          </div>
+
+          {ledgerSubView === 'ledger' && (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -687,7 +681,7 @@ export const FinanceModule: React.FC = () => {
             </div>
           )}
 
-          {accountingView === 'trial_balance' && (
+          {ledgerSubView === 'trial_balance' && (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -721,16 +715,16 @@ export const FinanceModule: React.FC = () => {
                   )}
                 </tbody>
                 <tfoot>
-                  <tr className="border-t-2 border-slate-900 bg-slate-900 text-white font-bold text-xs">
+                  <tr className="border-t-2 border-[#D97706] bg-amber-50 text-slate-900 font-bold text-xs">
                     <td colSpan={2} className="py-3 px-4">
                       {language === 'am'
                         ? 'ጠቅላላ ትሪያል ባላንስ (Balanced)'
                         : 'TRIAL BALANCE TOTALS'}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-amber-400">
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-[#D97706]">
                       {formatETB(trialBalanceTotals.totalDebit)}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-amber-400">
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-[#2E5A3D]">
                       {formatETB(trialBalanceTotals.totalCredit)}
                     </td>
                   </tr>
@@ -741,8 +735,8 @@ export const FinanceModule: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 2: CASHIER HANDOVER RECEIPT & OWNER SUBMISSION */}
-      {section === 'handovers' && (
+      {/* TASK 4: CASHIER HANDOVER RECEIPT & OWNER SUBMISSION */}
+      {currentTask === 'handovers' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Receive from Cashier */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -811,7 +805,7 @@ export const FinanceModule: React.FC = () => {
                                 : r.error ?? 'Error',
                             });
                           }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg cursor-pointer shrink-0 no-print"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer shrink-0 no-print transition-colors"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>{language === 'am' ? 'ተረከብ' : 'Confirm Receipt'}</span>
@@ -850,9 +844,11 @@ export const FinanceModule: React.FC = () => {
                   {formatETB(financialTotals.todayExpense)}
                 </div>
               </div>
-              <div className="p-3 rounded-lg bg-slate-900 text-white">
-                <div className="text-slate-300">{language === 'am' ? 'የተጣራ ቀሪ' : 'Net Balance'}</div>
-                <div className="mt-1 font-mono font-bold text-amber-400">
+              <div className="p-3 rounded-lg bg-[#ECFDF5] border border-emerald-200 text-[#2E5A3D]">
+                <div className="text-emerald-800 font-semibold">
+                  {language === 'am' ? 'የተጣራ ቀሪ' : 'Net Balance'}
+                </div>
+                <div className="mt-1 font-mono font-bold text-emerald-950">
                   {formatETB(financialTotals.todayNet)}
                 </div>
               </div>
@@ -892,7 +888,7 @@ export const FinanceModule: React.FC = () => {
                   });
                   setOwnerNotes('');
                 }}
-                className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-amber-400 text-sm font-bold rounded-xl cursor-pointer"
+                className="w-full py-3 bg-[#D97706] hover:bg-amber-700 text-white text-sm font-bold rounded-xl cursor-pointer transition-colors"
               >
                 {language === 'am' ? 'ለባለቤት አስረክብ' : 'Submit Summary to Owner'}
               </button>
@@ -928,8 +924,8 @@ export const FinanceModule: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 3: PAYROLL MANAGEMENT & LOANS */}
-      {section === 'payroll' && (
+      {/* TASK 3: PAYROLL MANAGEMENT & LOANS */}
+      {currentTask === 'payroll' && (
         <div className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-3 no-print">
             <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -966,9 +962,9 @@ export const FinanceModule: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowAddStaffModal(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#4D7C5B] hover:bg-[#2E5A3D] rounded-lg cursor-pointer transition-colors"
               >
-                <UserPlus className="w-3.5 h-3.5 text-amber-400" />
+                <UserPlus className="w-3.5 h-3.5" />
                 <span>{language === 'am' ? 'ሰራተኛ መዝግብ' : 'Register Employee'}</span>
               </button>
               <button
@@ -986,7 +982,7 @@ export const FinanceModule: React.FC = () => {
               <button
                 type="button"
                 onClick={handleSubmitPayrollForOwner}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer transition-colors"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>
@@ -1280,8 +1276,8 @@ export const FinanceModule: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 4: TRANSACTIONS (INCOME & EXPENSE RECORDING) */}
-      {section === 'transactions' && (
+      {/* TASK 1 PART B: TRANSACTIONS (INCOME & EXPENSE RECORDING) */}
+      {currentTask === 'journal' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 no-print">
             <div className="text-sm font-bold text-slate-950">
@@ -1295,7 +1291,7 @@ export const FinanceModule: React.FC = () => {
                     setTxModalType('income');
                     setTxMethod('Cash');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#4D7C5B] hover:bg-[#2E5A3D] rounded-lg cursor-pointer transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{language === 'am' ? 'ገቢ መዝግብ' : 'Record Income'}</span>
@@ -1308,7 +1304,7 @@ export const FinanceModule: React.FC = () => {
                     setTxModalType('expense');
                     setTxMethod('Cash');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{language === 'am' ? 'ወጪ መዝግብ' : 'Record Expense'}</span>
@@ -1448,9 +1444,9 @@ export const FinanceModule: React.FC = () => {
 
       {/* MODAL: Printable Payslip */}
       {selectedPayslip && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto">
-          <div className="bg-white border border-slate-200 rounded-xl shadow-xl max-w-xl w-full p-6 print-container">
-            <div className="border-b-2 border-slate-900 pb-3 mb-4 flex items-start justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-xl w-full p-6 print-container">
+            <div className="border-b-2 border-[#D97706] pb-3 mb-4 flex items-start justify-between">
               <div>
                 <h2 className="text-base font-bold text-slate-950">
                   SIDAMA REDIET HOTEL · ሲዳማ ረድኤት ሆቴል
@@ -1507,14 +1503,14 @@ export const FinanceModule: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-3.5 bg-slate-900 text-white rounded-lg flex items-center justify-between text-xs">
+            <div className="p-3.5 bg-[#ECFDF5] border border-emerald-200 text-[#2E5A3D] rounded-lg flex items-center justify-between text-xs">
               <div>
-                <div className="font-bold text-amber-400">Net Pay (የተጣራ ደሞዝ)</div>
-                <div className="text-[11px] text-slate-300">
+                <div className="font-bold text-emerald-950">Net Pay (የተጣራ ደሞዝ)</div>
+                <div className="text-[11px] text-emerald-800">
                   Employer 11% Pension: {formatETB(selectedPayslip.line.employerPension)}
                 </div>
               </div>
-              <div className="text-lg font-mono font-bold text-amber-400">
+              <div className="text-lg font-mono font-bold text-[#2E5A3D] tabular-nums">
                 {formatETB(selectedPayslip.line.netPay)}
               </div>
             </div>
@@ -1530,7 +1526,7 @@ export const FinanceModule: React.FC = () => {
               <button
                 type="button"
                 onClick={triggerA4Print}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Print / PDF</span>
@@ -1542,8 +1538,8 @@ export const FinanceModule: React.FC = () => {
 
       {/* MODAL: Confirm Delete Employee */}
       {confirmDeleteEmp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-sm w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-sm w-full p-6 space-y-4">
             <h3 className="text-base font-bold text-slate-950">
               {language === 'am' ? 'ሰራተኛ ይሰረዝ?' : 'Delete Employee?'}
             </h3>
@@ -1574,11 +1570,11 @@ export const FinanceModule: React.FC = () => {
 
       {/* MODAL: Add Staff Member */}
       {showAddStaffModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-md w-full overflow-hidden">
+            <div className="px-6 py-4 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Users className="w-5 h-5 text-amber-600" />
+                <Users className="w-5 h-5 text-[#D97706]" />
                 <h3 className="text-base font-bold text-slate-950">
                   {language === 'am' ? 'አዲስ ሰራተኛ መመዝገቢያ' : 'Add Staff Member'}
                 </h3>
@@ -1591,7 +1587,7 @@ export const FinanceModule: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleAddStaffSubmit} className="space-y-3 text-xs">
+            <form onSubmit={handleAddStaffSubmit} className="p-6 space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <input
                   type="text"
@@ -1685,7 +1681,7 @@ export const FinanceModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer"
                 >
                   {t.common.save}
                 </button>
@@ -1697,9 +1693,9 @@ export const FinanceModule: React.FC = () => {
 
       {/* MODAL: Loans & Salary Advances */}
       {showLoansModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-2xl w-full overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="px-6 py-4 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between shrink-0">
               <h3 className="text-base font-bold text-slate-950">
                 {language === 'am' ? 'የሰራተኞች ብድር እና አድቫንስ' : 'Staff Loans & Salary Advances'}
               </h3>
@@ -1712,7 +1708,8 @@ export const FinanceModule: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleAddLoanSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs p-4 bg-slate-50 rounded-xl border border-slate-200">
+            <div className="p-6 space-y-4 overflow-y-auto">
+              <form onSubmit={handleAddLoanSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs p-4 bg-slate-50 rounded-xl border border-slate-200">
               <select
                 value={loanEmpId || db.employees[0]?.id || ''}
                 onChange={(e) => setLoanEmpId(e.target.value)}
@@ -1763,7 +1760,7 @@ export const FinanceModule: React.FC = () => {
               <button
                 type="submit"
                 disabled={db.employees.length === 0}
-                className="sm:col-span-2 py-2.5 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer disabled:opacity-50"
+                className="sm:col-span-2 py-2.5 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer disabled:opacity-50"
               >
                 {language === 'am' ? 'ብድር / አድቫንስ መዝግብ' : 'Issue Loan / Advance'}
               </button>
@@ -1796,15 +1793,16 @@ export const FinanceModule: React.FC = () => {
                 </div>
               ))}
             </div>
+            </div>
           </div>
         </div>
       )}
 
       {/* MODAL: Record Income or Expense */}
       {txModalType && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white border border-amber-200 rounded-2xl shadow-xl max-w-md w-full overflow-hidden">
+            <div className="px-6 py-4 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-950">
                 {txModalType === 'income'
                   ? language === 'am'
@@ -1822,7 +1820,7 @@ export const FinanceModule: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleTxSubmit} className="space-y-3 text-xs">
+            <form onSubmit={handleTxSubmit} className="p-6 space-y-3 text-xs">
               <select
                 value={txModalType === 'income' ? txIncomeCat : txExpenseCat}
                 onChange={(e) =>
@@ -1845,10 +1843,10 @@ export const FinanceModule: React.FC = () => {
                     key={pm}
                     type="button"
                     onClick={() => setTxMethod(pm)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
                       txMethod === pm
-                        ? 'bg-slate-900 text-amber-400 border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300'
+                        ? 'bg-[#D97706] text-white border-[#D97706]'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
                     }`}
                   >
                     {pm}
@@ -1900,7 +1898,7 @@ export const FinanceModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 text-amber-400 font-bold rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {t.common.save}
                 </button>

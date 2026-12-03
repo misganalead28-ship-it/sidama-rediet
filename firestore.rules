@@ -526,25 +526,29 @@ service cloud.firestore {
     function canCreateBonoHandover(data) {
       return isAdmin() || (hasActiveGrant() && (
         (data.eventType == 'allocation' && grantedRole() in ['owner', 'manager'])
-        || (data.eventType in ['waiter_issue', 'settlement'] && grantedRole() == 'cashier')
+        || (data.eventType in ['waiter_issue', 'replenish_cash', 'replenish_transfer_credit', 'shift_rollover', 'settlement'] && grantedRole() in ['cashier', 'owner', 'manager'])
+        || (data.eventType in ['dropbox_count', 'bono_exception'] && grantedRole() in ['owner', 'manager', 'audit', 'cashier'])
       ));
     }
 
     function isValidBonoHandoverEntry(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'date', 'eventType', 'status', 'cashierId', 'cashierName', 'bonoQuantity', 'bonoValue', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'date', 'eventType', 'status', 'cashierId', 'cashierName', 'cashierEmail', 'waiterId', 'waiterName', 'bonoQuantity', 'bonoValue', 'startingCash', 'returnedUnusedQuantity', 'usedBonos', 'expectedCash', 'collectedCash', 'variance', 'varianceReason', 'createdBy', 'acceptedBy', 'acceptedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'date', 'eventType', 'status', 'cashierId', 'cashierName', 'cashierEmail', 'waiterId', 'waiterName', 'targetWaiterId', 'targetWaiterName', 'bonoQuantity', 'bonoValue', 'denominations', 'startingCash', 'returnedUnusedQuantity', 'usedBonos', 'expectedCash', 'collectedCash', 'variance', 'varianceReason', 'paymentMethod', 'creditParty', 'voucherRef', 'station', 'exceptionType', 'notes', 'transactionId', 'createdBy', 'acceptedBy', 'acceptedAt', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerUid)
         && data.date is string && data.date.size() >= 1 && data.date.size() <= 20
-        && data.eventType in ['allocation', 'waiter_issue', 'settlement']
-        && data.status in ['Pending Cashier Acceptance', 'Accepted', 'Issued', 'Settled']
+        && data.eventType in ['allocation', 'waiter_issue', 'replenish_cash', 'replenish_transfer_credit', 'shift_rollover', 'dropbox_count', 'bono_exception', 'settlement']
+        && data.status in ['Pending Cashier Acceptance', 'Accepted', 'Issued', 'Replenished', 'Rolled Over', 'Verified', 'Flagged', 'Settled']
         && isValidId(data.cashierId)
         && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
         && (!('cashierEmail' in data) || (data.cashierEmail is string && data.cashierEmail.size() >= 3 && data.cashierEmail.size() <= 160))
         && (!('waiterId' in data) || isValidId(data.waiterId))
         && isOptString(data, 'waiterName', 120)
+        && (!('targetWaiterId' in data) || isValidId(data.targetWaiterId))
+        && isOptString(data, 'targetWaiterName', 120)
         && data.bonoQuantity is number && data.bonoQuantity >= 0
         && data.bonoValue is number && data.bonoValue >= 0
+        && (!('denominations' in data) || (data.denominations is list && data.denominations.size() <= 30 && (data.denominations.size() == 0 || data.denominations[0] is map)))
         && isOptNumber(data, 'startingCash')
         && isOptNumber(data, 'returnedUnusedQuantity')
         && isOptNumber(data, 'usedBonos')
@@ -552,6 +556,13 @@ service cloud.firestore {
         && isOptNumber(data, 'collectedCash')
         && (!('variance' in data) || data.variance is number)
         && (!('varianceReason' in data) || data.varianceReason in ['Voided/Cancelled', 'Shortage', 'Over', 'Pending Return'])
+        && (!('paymentMethod' in data) || data.paymentMethod in ['Cash', 'Bank Transfer', 'Telebirr', 'CBE Birr', 'POS'])
+        && isOptString(data, 'creditParty', 120)
+        && isOptString(data, 'voucherRef', 80)
+        && (!('station' in data) || data.station in ['Bar', 'Kitchen', 'Jebena Buna'])
+        && (!('exceptionType' in data) || data.exceptionType in ['Customer Walk-Out', 'Excess Cash/Bono', 'Improper Bono Handling', 'Order/Void Error'])
+        && isOptString(data, 'notes', 400)
+        && isOptString(data, 'transactionId', 128)
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 120
         && isOptString(data, 'acceptedBy', 120)
         && isOptString(data, 'acceptedAt', 40)
