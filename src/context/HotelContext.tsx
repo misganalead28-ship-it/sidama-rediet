@@ -5234,6 +5234,21 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { ok: true };
   };
 
+  const findActiveWaiter = (waiterId: string) => {
+    const systemUser = db.users.find(
+      (user) => user.id === waiterId && user.active && user.role === 'waiter'
+    );
+    if (systemUser) return { id: systemUser.id, name: systemUser.name };
+
+    const rosterEmployee = db.employees.find(
+      (employee) =>
+        employee.id === waiterId &&
+        employee.status === 'Active' &&
+        /waiter|waitress|አስተናጋጅ/i.test(employee.roleTitle)
+    );
+    return rosterEmployee ? { id: rosterEmployee.id, name: rosterEmployee.name } : undefined;
+  };
+
   const issueWaiterBonos: HotelContextValue['issueWaiterBonos'] = ({
     date,
     waiterId,
@@ -5243,7 +5258,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }) => {
     if (!isAuthenticated || activeUser.role !== 'cashier') return { ok: false, error: 'Sign in as Cashier to issue bonos.' };
     if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
-    const waiter = db.users.find((user) => user.id === waiterId && user.active && user.role === 'waiter');
+    const waiter = findActiveWaiter(waiterId);
     if (!waiter) return { ok: false, error: 'Select an active waiter.' };
 
     const stockByDenom = computeCashierBonoStockByDenom(db.bonoHandoverEntries, activeUser.id);
@@ -5346,7 +5361,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!Number.isFinite(collectedCash) || collectedCash < 0) {
       return { ok: false, error: 'Enter a valid non-negative collected cash amount.' };
     }
-    const waiter = db.users.find((user) => user.id === waiterId && user.active && user.role === 'waiter');
+    const waiter = findActiveWaiter(waiterId);
     if (!waiter) return { ok: false, error: 'Select an active waiter.' };
 
     const heldByDenom = computeWaiterBonoStockByDenom(db.bonoHandoverEntries, activeUser.id, waiterId);
@@ -5518,7 +5533,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, error: 'Sign in as Cashier to replenish waiter bonos.' };
     }
     if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
-    const waiter = db.users.find((u) => u.id === waiterId && u.active && u.role === 'waiter');
+    const waiter = findActiveWaiter(waiterId);
     if (!waiter) return { ok: false, error: 'Select an active waiter.' };
 
     const normalizedLines = normalizeDenominationLines(lines);
@@ -5636,8 +5651,8 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (fromWaiterId === toWaiterId) {
       return { ok: false, error: 'Select a different incoming shift waiter for rollover.' };
     }
-    const fromWaiter = db.users.find((u) => u.id === fromWaiterId && u.active);
-    const toWaiter = db.users.find((u) => u.id === toWaiterId && u.active);
+    const fromWaiter = findActiveWaiter(fromWaiterId);
+    const toWaiter = findActiveWaiter(toWaiterId);
     if (!fromWaiter || !toWaiter) {
       return { ok: false, error: 'Both outgoing and incoming waiters must be active.' };
     }
@@ -5799,7 +5814,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ? round2(amount)
         : computeLinesFaceValue(normalizedLines);
     const avgValue = totalQty > 0 ? round2(faceValue / totalQty) : faceValue;
-    const waiter = waiterId ? db.users.find((u) => u.id === waiterId) : undefined;
+    const waiter = waiterId ? findActiveWaiter(waiterId) : undefined;
     const primaryCashier = db.users.find((u) => u.active && u.role === 'cashier') ?? activeUser;
     const entryId = sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
 

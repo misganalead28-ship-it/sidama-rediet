@@ -93,10 +93,22 @@ export const BonoHandoverPanel: React.FC<{ mode: PanelMode; section?: PanelSecti
     () => db.users.filter((user) => user.active && user.role === 'cashier'),
     [db.users]
   );
-  const waiters = useMemo(
-    () => db.users.filter((user) => user.active && user.role === 'waiter'),
-    [db.users]
-  );
+  const waiters = useMemo(() => {
+    const candidates = new Map<string, { id: string; name: string }>();
+    db.users
+      .filter((user) => user.active && user.role === 'waiter')
+      .forEach((user) => candidates.set(user.id, { id: user.id, name: user.name }));
+    db.employees
+      .filter(
+        (employee) =>
+          employee.status === 'Active' &&
+          /waiter|waitress|አስተናጋጅ/i.test(employee.roleTitle)
+      )
+      .forEach((employee) =>
+        candidates.set(employee.id, { id: employee.id, name: employee.name })
+      );
+    return Array.from(candidates.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [db.users, db.employees]);
   const entries = db.bonoHandoverEntries ?? [];
 
   const [savedCustomValues, setSavedCustomValues] = useState<number[]>(loadSavedBonoValues);
@@ -1275,6 +1287,14 @@ export const BonoHandoverPanel: React.FC<{ mode: PanelMode; section?: PanelSecti
                       </option>
                     ))}
                   </select>
+                  {waiters.length === 0 && (
+                    <p className="mt-1.5 text-xs font-normal text-amber-800" role="status">
+                      {label(
+                        'No active waiter found in the staff roster. Add an active staff member with the Waiter role first.',
+                        'በሰራተኞች ዝርዝር ውስጥ ንቁ አስተናጋጅ አልተገኘም። መጀመሪያ ንቁ ሰራተኛን በአስተናጋጅ ሚና ያክሉ።'
+                      )}
+                    </p>
+                  )}
                 </label>
 
                 <div className="space-y-2 rounded-lg border border-slate-200 bg-[#F8FAFC] p-3">
