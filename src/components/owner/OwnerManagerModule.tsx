@@ -105,7 +105,7 @@ export const OwnerManagerModule: React.FC = () => {
   const [staffCenterTab, setStaffCenterTab] = useState<'passwords' | 'employees'>('passwords');
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
-  const [editUsername, setEditUsername] = useState('hotel');
+  const [editUsername, setEditUsername] = useState('');
   const [editPassword, setEditPassword] = useState('');
   const [editPin, setEditPin] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('cashier');
@@ -2476,23 +2476,82 @@ export const OwnerManagerModule: React.FC = () => {
                     <form
                       onSubmit={async (e) => {
                         e.preventDefault();
+                        setStaffModalFeedback(null);
+                        const trimmedName = editUserName.trim();
+                        const trimmedUsername = editUsername.trim().toLowerCase();
+                        const trimmedPassword = editPassword.trim();
+                        const trimmedPin = editPin.trim();
+                        if (!trimmedName) {
+                          setStaffModalFeedback({
+                            ok: false,
+                            text:
+                              language === 'am'
+                                ? 'እባክዎ ሙሉ ስም ያስገቡ።'
+                                : 'Full name is required.',
+                          });
+                          return;
+                        }
+                        if (trimmedUsername.length < 2) {
+                          setStaffModalFeedback({
+                            ok: false,
+                            text:
+                              language === 'am'
+                                ? 'የተጠቃሚ ስም (Username) ቢያንስ 2 ቁምፊ መሆን አለበት።'
+                                : 'Username must be at least 2 characters.',
+                          });
+                          return;
+                        }
+                        if (editingUserId === '__new__' && trimmedPassword.length < 4) {
+                          setStaffModalFeedback({
+                            ok: false,
+                            text:
+                              language === 'am'
+                                ? 'የይለፍ ቃል ቢያንስ 4 ቁምፊ መሆን አለበት።'
+                                : 'Password must be at least 4 characters.',
+                          });
+                          return;
+                        }
+                        if (trimmedPassword && trimmedPassword.length < 4) {
+                          setStaffModalFeedback({
+                            ok: false,
+                            text:
+                              language === 'am'
+                                ? 'አዲሱ የይለፍ ቃል ቢያንስ 4 ቁምፊ መሆን አለበት።'
+                                : 'New password must be at least 4 characters.',
+                          });
+                          return;
+                        }
+                        if (trimmedPin && !/^\d{4,6}$/.test(trimmedPin)) {
+                          setStaffModalFeedback({
+                            ok: false,
+                            text:
+                              language === 'am'
+                                ? 'PIN ከ4 እስከ 6 አሃዝ (ቁጥር ብቻ) መሆን አለበት።'
+                                : 'Staff PIN must be 4 to 6 numeric digits.',
+                          });
+                          return;
+                        }
+
                         const res =
                           editingUserId === '__new__'
                             ? await addSystemUser({
-                                username: editUsername.trim().toLowerCase() || 'hotel',
-                                password: editPassword.trim(),
-                                pinCode: editPin.trim() || undefined,
-                                name: editUserName.trim(),
-                                amharicName: editUserName.trim(),
-                                email: `${editRole}-${Date.now()}@sidamarediethotel.et`,
+                                username: trimmedUsername,
+                                password: trimmedPassword,
+                                ...(trimmedPin ? { pinCode: trimmedPin } : {}),
+                                name: trimmedName,
+                                amharicName: trimmedName,
+                                email: `${trimmedUsername}-${editRole}-${Date.now()}@sidamarediethotel.et`,
                                 phone: '+251 916 000 000',
                                 role: editRole,
                                 active: true,
                               })
                             : await updateSystemUser(editingUserId, {
-                                username: editUsername.trim().toLowerCase() || 'hotel',
-                                ...(editPassword.trim() ? { password: editPassword.trim() } : {}),
-                                ...(editPin.trim() ? { pinCode: editPin.trim() } : {}),
+                                username: trimmedUsername,
+                                name: trimmedName,
+                                amharicName: trimmedName,
+                                role: editRole,
+                                ...(trimmedPassword ? { password: trimmedPassword } : {}),
+                                ...(trimmedPin ? { pinCode: trimmedPin } : {}),
                               });
                         if (!res.ok) {
                           setStaffModalFeedback({
@@ -2505,8 +2564,8 @@ export const OwnerManagerModule: React.FC = () => {
                           ok: true,
                           text:
                             language === 'am'
-                              ? 'የመግቢያ መረጃ ተዘምኗል።'
-                              : 'Credentials saved successfully.',
+                              ? 'የመግቢያ መረጃ እና ሚና ተዘምኗል።'
+                              : 'Role & login credentials saved successfully.',
                         });
                         setEditingUserId(null);
                         setEditPassword('');
@@ -2521,8 +2580,8 @@ export const OwnerManagerModule: React.FC = () => {
                               ? 'አዲስ የሚና መግቢያ ፍጠር'
                               : 'Add Role Account'
                             : language === 'am'
-                            ? `የመግቢያ ፓስወርድ / PIN ማዘመኛ: ${editUserName}`
-                            : `Update Password / PIN: ${editUserName}`}
+                            ? `የሚና እና የይለፍ ቃል ማዘመኛ: ${editUserName}`
+                            : `Update Role & Password: ${editUserName}`}
                         </span>
                         <button
                           type="button"
@@ -2532,23 +2591,38 @@ export const OwnerManagerModule: React.FC = () => {
                           <X className="w-4 h-4" />
                         </button>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                        {editingUserId === '__new__' && (
-                          <>
+                      {(() => {
+                        const editingTarget =
+                          editingUserId !== '__new__'
+                            ? db.users.find((u) => u.id === editingUserId)
+                            : undefined;
+                        const roleLocked =
+                          Boolean(editingTarget) &&
+                          (editingTarget?.role === 'owner' ||
+                            editingTarget?.id === activeUser.id ||
+                            (activeUser.role !== 'owner' && editingTarget?.role === 'itadmin'));
+                        return (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                             <input
                               type="text"
                               required
                               value={editUserName}
                               onChange={(e) => setEditUserName(e.target.value)}
-                              placeholder="Full Name"
+                              placeholder={language === 'am' ? 'ሙሉ ስም' : 'Full Name'}
                               className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
                             />
                             <select
                               value={editRole}
+                              disabled={roleLocked}
                               onChange={(e) => setEditRole(e.target.value as UserRole)}
-                              className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                              className="px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-500"
                             >
-                              <option value="owner">{t.roles.owner}</option>
+                              {(activeUser.role === 'owner' || editRole === 'owner') && (
+                                <option value="owner">{t.roles.owner}</option>
+                              )}
+                              {(activeUser.role === 'owner' || editRole === 'itadmin') && (
+                                <option value="itadmin">{t.roles.itadmin}</option>
+                              )}
                               <option value="manager">{t.roles.manager}</option>
                               <option value="cashier">{t.roles.cashier}</option>
                               <option value="storekeeper">{t.roles.storekeeper}</option>
@@ -2558,43 +2632,42 @@ export const OwnerManagerModule: React.FC = () => {
                               <option value="finance">{t.roles.finance}</option>
                               <option value="audit">{t.roles.audit}</option>
                             </select>
-                          </>
-                        )}
-                        <input
-                          type="text"
-                          required
-                          value={editUsername}
-                          onChange={(e) => setEditUsername(e.target.value)}
-                          placeholder="Username (Hotel)"
-                          className="px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
-                        />
-                        <input
-                          type="password"
-                          required={editingUserId === '__new__'}
-                          minLength={4}
-                          value={editPassword}
-                          onChange={(e) => setEditPassword(e.target.value)}
-                          placeholder={
-                            editingUserId === '__new__' ? 'Password (min 4)' : 'New Password (optional)'
-                          }
-                          className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                        />
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]{4,6}"
-                          value={editPin}
-                          onChange={(e) => setEditPin(e.target.value)}
-                          placeholder="PIN (4-6 digits)"
-                          className="px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
-                        />
-                        <button
-                          type="submit"
-                          className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
-                        >
-                          {t.common.save}
-                        </button>
-                      </div>
+                            <input
+                              type="text"
+                              required
+                              value={editUsername}
+                              onChange={(e) => setEditUsername(e.target.value)}
+                              placeholder={language === 'am' ? 'ዩዘርኔም (ለምሳሌ cashier)' : 'Username (e.g. cashier)'}
+                              className="px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
+                            />
+                            <input
+                              type="password"
+                              required={editingUserId === '__new__'}
+                              value={editPassword}
+                              onChange={(e) => setEditPassword(e.target.value)}
+                              placeholder={
+                                editingUserId === '__new__' ? 'Password (min 4)' : 'New Password (optional)'
+                              }
+                              className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                            />
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              value={editPin}
+                              onChange={(e) => setEditPin(e.target.value.replace(/\D/g, ''))}
+                              placeholder="PIN (4-6 digits, optional)"
+                              className="px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
+                            />
+                            <button
+                              type="submit"
+                              className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
+                            >
+                              {t.common.save}
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </form>
                   )}
 
@@ -2602,8 +2675,9 @@ export const OwnerManagerModule: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
+                        setStaffModalFeedback(null);
                         setEditingUserId('__new__');
-                        setEditUsername('hotel');
+                        setEditUsername('');
                         setEditPassword('');
                         setEditPin('');
                         setEditUserName('');
@@ -2630,19 +2704,33 @@ export const OwnerManagerModule: React.FC = () => {
                       <tbody className="divide-y divide-slate-100">
                         {db.users.map((u) => {
                           const isProtected = u.role === 'owner' || u.id === activeUser.id;
+                          const cannotEditOwner =
+                            activeUser.role !== 'owner' &&
+                            (u.role === 'owner' || u.role === 'itadmin');
                           return (
                             <tr key={u.id} className="hover:bg-amber-50/30">
                               <td className="py-2.5 px-3">
                                 <div className="font-bold text-slate-900">{t.roles[u.role]}</div>
                                 <div className="text-slate-500">{u.name}</div>
                               </td>
-                              <td className="py-2.5 px-3 font-mono">{u.username || 'hotel'}</td>
+                              <td className="py-2.5 px-3 font-mono">{u.username || '—'}</td>
                               <td className="py-2.5 px-3 font-mono">{u.pinCode || '••••'}</td>
                               <td className="py-2.5 px-3">
                                 <button
                                   type="button"
-                                  onClick={() => void updateSystemUser(u.id, { active: !u.active })}
-                                  className={`px-2 py-1 rounded border font-semibold cursor-pointer ${
+                                  disabled={isProtected || cannotEditOwner}
+                                  onClick={async () => {
+                                    const res = await updateSystemUser(u.id, { active: !u.active });
+                                    if (!res.ok) {
+                                      setStaffModalFeedback({
+                                        ok: false,
+                                        text: res.error ?? 'Could not update status.',
+                                      });
+                                    }
+                                  }}
+                                  className={`px-2 py-1 rounded border font-semibold disabled:opacity-60 disabled:cursor-not-allowed ${
+                                    isProtected || cannotEditOwner ? '' : 'cursor-pointer'
+                                  } ${
                                     u.active
                                       ? 'bg-[#ECFDF5] text-[#2E5A3D] border-emerald-200'
                                       : 'bg-slate-100 text-slate-600 border-slate-300'
@@ -2653,21 +2741,24 @@ export const OwnerManagerModule: React.FC = () => {
                               </td>
                               <td className="py-2.5 px-3 text-right">
                                 <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingUserId(u.id);
-                                      setEditUsername(u.username || 'hotel');
-                                      setEditPassword('');
-                                      setEditPin(u.pinCode || '');
-                                      setEditUserName(`${u.name} (${t.roles[u.role]})`);
-                                      setEditRole(u.role);
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded-lg hover:bg-amber-50 cursor-pointer font-semibold"
-                                  >
-                                    <Edit3 className="w-3 h-3" />
-                                    <span>{language === 'am' ? 'ይለፍ ቃል ቀይር' : 'Change Password'}</span>
-                                  </button>
+                                  {!cannotEditOwner && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setStaffModalFeedback(null);
+                                        setEditingUserId(u.id);
+                                        setEditUsername(u.username || '');
+                                        setEditPassword('');
+                                        setEditPin(u.pinCode || '');
+                                        setEditUserName(u.name);
+                                        setEditRole(u.role);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded-lg hover:bg-amber-50 cursor-pointer font-semibold"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                      <span>{language === 'am' ? 'አስተካክል / ይለፍ ቃል' : 'Edit / Password'}</span>
+                                    </button>
+                                  )}
                                   {!isProtected &&
                                     (confirmDeleteUserId === u.id ? (
                                       <div className="inline-flex items-center gap-1">

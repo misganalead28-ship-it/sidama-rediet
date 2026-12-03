@@ -39,7 +39,7 @@ export function createSeedDatabase(): HotelDatabase {
   const users: SystemUser[] = [
     {
       id: 'usr-owner',
-      username: 'hotel',
+      username: 'owner',
       name: 'Kidist Zenebe',
       amharicName: 'ቅድስት ዘነበ',
       email: 'misganalead28@gmail.com',
@@ -50,7 +50,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-manager',
-      username: 'hotel',
+      username: 'manager',
       name: 'Ato Samuel Tadesse',
       amharicName: 'አቶ ሳሙኤል ታደሰ',
       email: 'samuel.manager@sidamarediethotel.et',
@@ -61,7 +61,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-finance',
-      username: 'hotel',
+      username: 'finance',
       name: 'W/ro Tigist Alemu',
       amharicName: 'ወ/ሮ ትግስት አለሙ',
       email: 'tigist.finance@sidamarediethotel.et',
@@ -72,7 +72,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-store',
-      username: 'hotel',
+      username: 'storekeeper',
       name: 'Ato Dawit Lemma',
       amharicName: 'አቶ ዳዊት ለማ',
       role: 'storekeeper',
@@ -83,7 +83,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-barman',
-      username: 'hotel',
+      username: 'barman',
       name: 'Bereket Shiferaw',
       amharicName: 'በረከት ሽፈራው',
       email: 'bereket.bar@sidamarediethotel.et',
@@ -94,7 +94,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-cashier',
-      username: 'hotel',
+      username: 'cashier',
       name: 'Selamawit Girma',
       amharicName: 'ሰላማዊት ግርማ',
       email: 'selam.cashier@sidamarediethotel.et',
@@ -105,7 +105,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-waiter',
-      username: 'hotel',
+      username: 'waiter',
       name: 'Abebe Kebede',
       amharicName: 'አበበ ከበደ (አስተናጋጅ)',
       email: 'abebe.waiter@sidamarediethotel.et',
@@ -116,7 +116,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-waiter-2',
-      username: 'hotel',
+      username: 'waiter2',
       name: 'Tigist Bekele',
       amharicName: 'ትግስት በቀለ (አስተናጋጅ)',
       email: 'tigist.waiter@sidamarediethotel.et',
@@ -127,7 +127,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-waiter-3',
-      username: 'hotel',
+      username: 'waiter3',
       name: 'Dawit Solomon',
       amharicName: 'ዳዊት ሰለሞን (አስተናጋጅ)',
       email: 'dawit.waiter@sidamarediethotel.et',
@@ -138,7 +138,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-kitchen',
-      username: 'hotel',
+      username: 'kitchen',
       name: 'Chef Tigist Hailu',
       amharicName: 'ሼፍ ትግስት ኃይሉ',
       email: 'tigist.kitchen@sidamarediethotel.et',
@@ -149,7 +149,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-audit',
-      username: 'hotel',
+      username: 'audit',
       name: 'Internal Auditor',
       amharicName: 'የውስጥ ኦዲተር',
       email: 'audit@sidamarediethotel.et',
@@ -160,7 +160,7 @@ export function createSeedDatabase(): HotelDatabase {
     },
     {
       id: 'usr-itadmin',
-      username: 'hotel',
+      username: 'itadmin',
       name: 'IT System Admin',
       amharicName: 'የIT አስተዳዳሪ',
       email: 'itadmin@sidamarediethotel.et',
@@ -2549,7 +2549,7 @@ export function createSeedDatabase(): HotelDatabase {
         module: 'System',
         action: 'CREATE',
         summary:
-          'Initialized Sidama Rediet Hotel 8-module operations (Dashboard, Owner/Manager, Cashier, Store, Bar, Kitchen, Finance, Audit).',
+          'Initialized Sidama Rediet Hotel operations (Owner/Manager, Cashier, Store, Bar, Kitchen, Finance, Audit).',
       },
     ],
   };

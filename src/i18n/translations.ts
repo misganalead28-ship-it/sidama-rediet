@@ -5,7 +5,6 @@ export interface TranslationStrings {
   hotelOwner: string;
   hotelLocation: string;
   nav: {
-    dashboard: string;
     owner_manager: string;
     cashier: string;
     store: string;
@@ -41,16 +40,6 @@ export interface TranslationStrings {
     noData: string;
     etb: string;
   };
-  dashboard: {
-    title: string;
-    subtitle: string;
-    kpiIncome: string;
-    kpiExpense: string;
-    kpiNetProfit: string;
-    kpiLowStock: string;
-    lowStockWatchlist: string;
-    openLowStock: string;
-  };
 }
 
 export const TRANSLATIONS: Record<Language, TranslationStrings> = {
@@ -59,7 +48,6 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
     hotelOwner: 'Kidist Zenebe',
     hotelLocation: 'Aleta Wondo, Sidama Region, Ethiopia',
     nav: {
-      dashboard: 'Dashboard (ዳሽ ቦርድ)',
       owner_manager: 'Owner / Manager (ባለቤት / ማኔጀር)',
       cashier: 'Cashier (ካሸር)',
       store: 'Store (ስቶር)',
@@ -106,23 +94,12 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       noData: 'No matching records found.',
       etb: 'ETB',
     },
-    dashboard: {
-      title: 'Dashboard (ዳሽ ቦርድ)',
-      subtitle: "Today's cash summary and low-stock monitoring in ETB",
-      kpiIncome: "Today's Income (የዕለቱ ገቢ)",
-      kpiExpense: "Today's Expenses (የዕለቱ ወጪ)",
-      kpiNetProfit: 'Net Balance (ቀሪ)',
-      kpiLowStock: 'Low Stock (ዝቅተኛ ስቶክ)',
-      lowStockWatchlist: 'Low Stock Items (ዝቅተኛ ስቶክ ዝርዝር)',
-      openLowStock: 'View Low Stock (ዝቅተኛ ስቶክ)',
-    },
   },
   am: {
     hotelName: 'ሲዳማ ረድኤት ሆቴል',
     hotelOwner: 'ቅድስት ዘነበ',
     hotelLocation: 'አለታ ወንዶ፣ ሲዳማ ክልል',
     nav: {
-      dashboard: 'ዳሽ ቦርድ (Dashboard)',
       owner_manager: 'ባለቤት / ማኔጀር',
       cashier: 'ካሸር (Cashier)',
       store: 'ስቶር (Store)',
@@ -168,16 +145,6 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       recordedBy: 'መዝጋቢ',
       noData: 'ምንም መረጃ አልተገኘም።',
       etb: 'ብር',
-    },
-    dashboard: {
-      title: 'ዳሽ ቦርድ (Dashboard)',
-      subtitle: 'የዕለቱ ገቢ፣ ወጪ፣ ቀሪ እና ዝቅተኛ ስቶክ መከታተያ',
-      kpiIncome: 'የዕለቱ ገቢ (ETB)',
-      kpiExpense: 'የዕለቱ ወጪ (ETB)',
-      kpiNetProfit: 'ቀሪ ሂሳብ (ETB)',
-      kpiLowStock: 'ዝቅተኛ ስቶክ',
-      lowStockWatchlist: 'ዝቅተኛ ስቶክ ያላቸው እቃዎች',
-      openLowStock: 'ዝቅተኛ ስቶክ እይ',
     },
   },
 };

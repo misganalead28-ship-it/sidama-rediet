@@ -3,7 +3,7 @@
   "users": [
     {
       "id": "usr-owner",
-      "username": "hotel",
+      "username": "owner",
       "name": "Kidist Zenebe",
       "amharicName": "ቅድስት ዘነበ",
       "email": "misganalead28@gmail.com",
@@ -17,7 +17,7 @@
     },
     {
       "id": "usr-manager",
-      "username": "hotel",
+      "username": "manager",
       "name": "Ato Samuel Tadesse",
       "amharicName": "አቶ ሳሙኤል ታደሰ",
       "email": "samuel.manager@sidamarediethotel.et",
@@ -31,7 +31,7 @@
     },
     {
       "id": "usr-cashier",
-      "username": "hotel",
+      "username": "cashier",
       "name": "Selamawit Girma",
       "amharicName": "ሰላማዊት ግርማ (ካሸር)",
       "email": "selam.cashier@sidamarediethotel.et",
@@ -45,7 +45,7 @@
     },
     {
       "id": "usr-store",
-      "username": "hotel",
+      "username": "storekeeper",
       "name": "Ato Dawit Lemma",
       "amharicName": "አቶ ዳዊት ለማ (ስቶር ኪፐር)",
       "email": "dawit.store@sidamarediethotel.et",
@@ -59,7 +59,7 @@
     },
     {
       "id": "usr-barman",
-      "username": "hotel",
+      "username": "barman",
       "name": "Bereket Shiferaw",
       "amharicName": "በረከት ሽፈራው (ባር ማን)",
       "email": "bereket.bar@sidamarediethotel.et",
@@ -73,7 +73,7 @@
     },
     {
       "id": "usr-kitchen",
-      "username": "hotel",
+      "username": "kitchen",
       "name": "Chef Tigist Hailu",
       "amharicName": "ሼፍ ትግስት ኃይሉ (ኪችን)",
       "email": "tigist.kitchen@sidamarediethotel.et",
@@ -87,7 +87,7 @@
     },
     {
       "id": "usr-finance",
-      "username": "hotel",
+      "username": "finance",
       "name": "W/ro Tigist Alemu",
       "amharicName": "ወ/ሮ ትግስት አለሙ (ፋይናንስ)",
       "email": "tigist.finance@sidamarediethotel.et",
@@ -101,7 +101,7 @@
     },
     {
       "id": "usr-audit",
-      "username": "hotel",
+      "username": "audit",
       "name": "Administration",
       "amharicName": "አድሚንስትሬሽን",
       "email": "audit@sidamarediethotel.et",

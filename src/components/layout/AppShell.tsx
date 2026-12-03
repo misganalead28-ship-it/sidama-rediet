@@ -9,7 +9,6 @@ import {
   Globe,
   KeyRound,
   Landmark,
-  LayoutDashboard,
   LogOut,
   MapPin,
   ShieldCheck,
@@ -29,7 +28,7 @@ type BeforeInstallPromptEvent = Event & {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 };
 
-const BRAND_LOGO_URL = '/assets/aistudio/Sidama_Rediet__Culinary_Heritage_Emblem_a04ee9a4.png';
+const BRAND_LOGO_URL = '/assets/aistudio/Sidama_Rediet_Hotel_Logo_dc875741.png';
 
 export const AppShell: React.FC<AppShellProps> = ({ children }) => {
   const {
@@ -101,7 +100,6 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
     { id: 'owner_manager', label: t.nav.owner_manager, icon: Crown },
     { id: 'cashier', label: t.nav.cashier, icon: Banknote },
     { id: 'store', label: t.nav.store, icon: Boxes },
@@ -115,7 +113,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
   const currentNavLabel =
     navItems.find((n) => n.id === activeModule)?.label ??
     allowedNavItems[0]?.label ??
-    t.nav.dashboard;
+    t.nav.owner_manager;
 
   const todayISO = getTodayISO();
 
@@ -168,7 +166,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
           <div className="flex flex-wrap items-center justify-between gap-3">
             {/* Hotel Brand & Active Role */}
             <div className="flex items-center gap-3.5 min-w-0">
-              <div className="h-12 w-12 rounded-xl bg-amber-50 border border-amber-200 overflow-hidden flex items-center justify-center shrink-0">
+              <div className="h-12 w-20 rounded-xl bg-white border border-amber-200 p-1 overflow-hidden flex items-center justify-center shrink-0 shadow-2xs">
                 <img
                   src={BRAND_LOGO_URL}
                   alt="Sidama Rediet Hotel"

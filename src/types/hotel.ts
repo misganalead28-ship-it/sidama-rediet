@@ -663,7 +663,6 @@ export interface HotelDatabase {
 }
 
 export type AppModule =
-  | 'dashboard'
   | 'owner_manager'
   | 'cashier'
   | 'store'

@@ -22,7 +22,7 @@ import { formatETB } from '../../utils/ethiopianCalendar';
 import { triggerA4Print } from '../../utils/exportUtils';
 
 const BRAND_LOGO_URL =
-  '/assets/aistudio/Sidama_Rediet__Culinary_Heritage_Emblem_a04ee9a4.png';
+  '/assets/aistudio/Sidama_Rediet_Hotel_Logo_dc875741.png';
 
 const ALLOWED_MENU_CATEGORIES: MenuCategory[] = [
   'Non-Fasting & Meat Dishes',
@@ -193,7 +193,7 @@ export const PublicQrMenu: React.FC<PublicQrMenuProps> = ({
               src={BRAND_LOGO_URL}
               alt="Sidama Rediet Hotel"
               referrerPolicy="no-referrer"
-              className="h-12 w-auto rounded-lg object-contain bg-amber-50/70 p-1 border border-amber-200 shrink-0"
+              className="h-12 w-20 rounded-lg object-contain bg-white p-1 border border-amber-200 shrink-0"
             />
             <div className="min-w-0">
               <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700">

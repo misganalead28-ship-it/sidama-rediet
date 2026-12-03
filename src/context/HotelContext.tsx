@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { doc, onSnapshot, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { createSeedDatabase } from '../data/seedData';
 import {
   auth,
@@ -200,7 +200,7 @@ export interface PermissionMatrix {
 
 export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
   owner: {
-    modules: ['dashboard', 'owner_manager'],
+    modules: ['owner_manager'],
     canManageUsers: true,
     canCleanTestData: true,
     canApproveExpenses: true,
@@ -269,7 +269,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionMatrix> = {
     canVoidOrDiscountWithoutApproval: false,
   },
   manager: {
-    modules: ['dashboard', 'owner_manager'],
+    modules: ['owner_manager'],
     canManageUsers: true,
     canCleanTestData: false,
     canApproveExpenses: true,
@@ -448,6 +448,7 @@ interface ServerUserDto {
   email: string;
   phone: string;
   role: UserRole;
+  pinCode?: string;
   active: boolean;
 }
 
@@ -909,7 +910,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   });
 
-  const [activeModule, setActiveModule] = useState<AppModule>('dashboard');
+  const [activeModule, setActiveModule] = useState<AppModule>('owner_manager');
   const [headerTasksByModule, setHeaderTasksByModule] = useState<
     Partial<Record<AppModule, HeaderTaskItem[]>>
   >({});
@@ -1142,6 +1143,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             email: su.email,
             phone: su.phone,
             role: su.role,
+            ...(su.pinCode ? { pinCode: su.pinCode } : {}),
             active: su.active,
           }));
           baseState = { ...baseState, users: mergedUsers };
@@ -7047,6 +7049,22 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const target = db.users.find((u) => u.id === id);
     if (!target) return { ok: false, error: 'User not found.' };
 
+    if (target.role === 'owner' && updates.role !== undefined && updates.role !== 'owner') {
+      return { ok: false, error: 'The Owner role cannot be changed.' };
+    }
+    if ((target.role === 'owner' || target.id === activeUser.id) && updates.active === false) {
+      return { ok: false, error: 'The Owner or active session user cannot be deactivated.' };
+    }
+    if (target.id === activeUser.id && updates.role !== undefined && updates.role !== target.role) {
+      return { ok: false, error: 'Cannot change the role of your currently signed-in account.' };
+    }
+    if (activeUser.role !== 'owner' && (target.role === 'owner' || target.role === 'itadmin')) {
+      return { ok: false, error: 'Only Owner can modify the Owner or System Admin account.' };
+    }
+    if (activeUser.role !== 'owner' && (updates.role === 'owner' || updates.role === 'itadmin')) {
+      return { ok: false, error: 'Only the Owner can assign Owner or System Admin roles.' };
+    }
+
     if (authToken) {
       try {
         const res = await fetch(`/api/auth/users/${encodeURIComponent(id)}`, {
@@ -7063,6 +7081,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             phone: updates.phone,
             role: updates.role,
             active: updates.active,
+            ...(updates.pinCode !== undefined ? { pinCode: updates.pinCode } : {}),
             ...(updates.password ? { password: updates.password } : {}),
           }),
         });
@@ -7099,7 +7118,13 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs: [log, ...prev.auditLogs],
     }));
 
+    if (serverUser && serverUser.id === id) {
+      setServerUser(updatedUser);
+      setAuthRole(updatedUser.role);
+    }
+
     if (firebaseUser && workspaceOwnerUid) {
+      const userDocRef = doc(firestoreDb, 'system_users', sanitizeId(id));
       const firestoreUpdates: Record<string, unknown> = {
         updatedAt: serverTimestamp(),
       };
@@ -7113,16 +7138,21 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (updates.active !== undefined) firestoreUpdates.active = updatedUser.active;
 
       runAsyncFirestore(
-        fsWriteBundle(
-          [
-            (b) => b.update(doc(firestoreDb, 'system_users', sanitizeId(id)), firestoreUpdates),
-            (b) =>
-              b.set(
-                doc(firestoreDb, 'audit_logs', log.id),
-                toAuditPayload(log, workspaceOwnerUid)
-              ),
-          ],
-          `system_users/${id}`
+        getDoc(userDocRef).then((snap) =>
+          fsWriteBundle(
+            [
+              (b) =>
+                snap.exists()
+                  ? b.update(userDocRef, firestoreUpdates)
+                  : b.set(userDocRef, toSystemUserPayload(updatedUser, workspaceOwnerUid, true)),
+              (b) =>
+                b.set(
+                  doc(firestoreDb, 'audit_logs', log.id),
+                  toAuditPayload(log, workspaceOwnerUid)
+                ),
+            ],
+            `system_users/${id}`
+          )
         ).then(() =>
           syncUserGrantToFirestore(updatedUser, workspaceOwnerUid, firebaseUser.uid, target.email)
         )

@@ -39,7 +39,7 @@ interface AuthGateProps {
 }
 
 const BRAND_LOGO_URL =
-  '/assets/aistudio/Sidama_Rediet__Culinary_Heritage_Emblem_a04ee9a4.png';
+  '/assets/aistudio/Sidama_Rediet_Hotel_Logo_dc875741.png';
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   language,
@@ -54,7 +54,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onSetupAdmin,
   onOpenPublicMenu,
 }) => {
-  const [username, setUsername] = useState('Hotel');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -62,7 +62,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [showCloudSync, setShowCloudSync] = useState(false);
 
   // First-run Admin Setup state
-  const setupUsername = 'Hotel';
+  const [setupUsername, setSetupUsername] = useState('owner');
   const [setupFullName, setSetupFullName] = useState('Kidist Zenebe');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
@@ -118,7 +118,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       );
       return;
     }
-    if (createStarterStaff && staffPassword.trim().length < 4) {
+    if (createStarterStaff && staffPassword.trim() && staffPassword.trim().length < 4) {
       setErrorMsg(
         language === 'am'
           ? 'ለሰራተኞች የሚሰጠው መነሻ ፓስወርድ ቢያንስ 4 ቁምፊዎች መሆን አለበት።'
@@ -177,7 +177,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         <div className="h-1.5 w-full bg-gradient-to-r from-[#D97706] via-[#F59E0B] to-[#4D7C5B]" />
 
         <div className="bg-[#FFFBEB]/60 px-6 pt-6 pb-4 flex flex-col items-center border-b border-amber-100">
-          <div className="w-36 h-20 rounded-xl bg-white border border-amber-200/70 p-2 flex items-center justify-center shadow-xs">
+          <div className="w-44 h-24 rounded-xl bg-white border border-amber-200/70 p-2 flex items-center justify-center shadow-xs">
             <img
               src={BRAND_LOGO_URL}
               alt="Sidama Rediet Hotel"
@@ -246,8 +246,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     type="text"
                     required
                     value={setupUsername}
-                    readOnly
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-slate-50 font-semibold text-slate-800"
+                    onChange={(e) => setSetupUsername(e.target.value)}
+                    placeholder="owner"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
                 </div>
                 <div>
@@ -312,15 +313,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 {createStarterStaff && (
                   <div>
                     <label className="block font-medium text-slate-600 mb-1">
-                      {language === 'am' ? 'መነሻ ፓስወርድ' : 'Staff Starter Password'}
+                      {language === 'am'
+                        ? 'የአስተናጋጅ መነሻ ፓስወርድ (አማራጭ)'
+                        : 'Waiter Starter Password (Optional)'}
                     </label>
                     <input
                       type="password"
-                      required={createStarterStaff}
                       minLength={4}
                       value={staffPassword}
                       onChange={(e) => setStaffPassword(e.target.value)}
-                      placeholder="Set initial staff password"
+                      placeholder="Optional (defaults: manager123, cashier123, store123...)"
                       className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
                     />
                   </div>
@@ -356,11 +358,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     id="login-username"
                     type="text"
                     required
+                    autoFocus
                     autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Hotel"
-                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg bg-[#F8FAFC] text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:bg-white"
+                    placeholder={language === 'am' ? 'የተጠቃሚ ስም (Username)' : 'Enter username'}
+                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
                 </div>
               </div>
@@ -375,7 +378,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     id="login-password"
                     type="password"
                     required
-                    autoFocus
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

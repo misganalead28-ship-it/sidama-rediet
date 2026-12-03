@@ -480,7 +480,7 @@ export const AuditModule: React.FC = () => {
     setUEmail(user.email);
     setUPhone(user.phone);
     setURole(user.role);
-    setUPin(user.pinCode ?? '1000');
+    setUPin(user.pinCode ?? '');
     setUActive(user.active);
     setUserFormError(null);
     setShowUserModal(true);
@@ -490,20 +490,26 @@ export const AuditModule: React.FC = () => {
     e.preventDefault();
     const cleanPin = uPin.trim();
     const cleanUsername = uUsername.trim().toLowerCase();
-    if (!uName.trim() || !cleanUsername) {
-      setUserFormError('Full name and login username are required.');
+    if (!uName.trim() || cleanUsername.length < 2) {
+      setUserFormError('Full name and a username (2+ characters) are required.');
       return;
     }
     if (!editingUserId && uPassword.trim().length < 4) {
       setUserFormError('Password must be at least 4 characters.');
       return;
     }
-    if (!/^\d{4,6}$/.test(cleanPin)) {
-      setUserFormError('Staff PIN must be 4 to 6 digits.');
+    if (editingUserId && uPassword.trim() && uPassword.trim().length < 4) {
+      setUserFormError('New password must be at least 4 characters.');
+      return;
+    }
+    if (cleanPin && !/^\d{4,6}$/.test(cleanPin)) {
+      setUserFormError('Staff PIN must be 4 to 6 numeric digits.');
       return;
     }
 
-    const emailVal = uEmail.trim().toLowerCase() || `${cleanUsername}@sidamarediet.local`;
+    const emailVal =
+      uEmail.trim().toLowerCase() ||
+      `${cleanUsername}-${uRole}-${Date.now()}@sidamarediet.local`;
 
     if (editingUserId) {
       const res = await updateSystemUser(editingUserId, {
@@ -514,7 +520,7 @@ export const AuditModule: React.FC = () => {
         email: emailVal,
         phone: uPhone.trim() || '+251 916 000 000',
         role: uRole,
-        pinCode: cleanPin,
+        ...(cleanPin ? { pinCode: cleanPin } : {}),
         active: uActive,
       });
       if (!res.ok) {
@@ -531,7 +537,7 @@ export const AuditModule: React.FC = () => {
         email: emailVal,
         phone: uPhone.trim() || '+251 916 000 000',
         role: uRole,
-        pinCode: cleanPin,
+        ...(cleanPin ? { pinCode: cleanPin } : {}),
         active: uActive,
       });
       if (!res.ok) {
@@ -2000,6 +2006,8 @@ export const AuditModule: React.FC = () => {
                   <tbody className="divide-y divide-slate-100">
                     {db.users.map((u) => {
                       const isProtected = u.role === 'owner' || u.id === activeUser.id;
+                      const cannotEditPrivileged =
+                        activeUser.role !== 'owner' && (u.role === 'owner' || u.role === 'itadmin');
                       return (
                         <tr key={u.id} className="hover:bg-amber-50/30">
                           <td className="py-2.5 px-4">
@@ -2014,11 +2022,25 @@ export const AuditModule: React.FC = () => {
                           <td className="py-2.5 px-4">
                             <select
                               value={u.role}
-                              onChange={(e) => updateUserRole(u.id, e.target.value as UserRole)}
-                              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                              disabled={isProtected || cannotEditPrivileged}
+                              onChange={async (e) => {
+                                const nextRole = e.target.value as UserRole;
+                                const res = await updateSystemUser(u.id, { role: nextRole });
+                                setStatusMessage({
+                                  ok: res.ok,
+                                  text: res.ok
+                                    ? `Updated role for ${u.name} to ${t.roles[nextRole]}.`
+                                    : res.error ?? 'Failed to update role.',
+                                });
+                              }}
+                              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs disabled:bg-slate-100 disabled:text-slate-500"
                             >
-                              <option value="owner">{t.roles.owner}</option>
-                              <option value="itadmin">{t.roles.itadmin}</option>
+                              {(activeUser.role === 'owner' || u.role === 'owner') && (
+                                <option value="owner">{t.roles.owner}</option>
+                              )}
+                              {(activeUser.role === 'owner' || u.role === 'itadmin') && (
+                                <option value="itadmin">{t.roles.itadmin}</option>
+                              )}
                               <option value="audit">{t.roles.audit}</option>
                               <option value="manager">{t.roles.manager}</option>
                               <option value="finance">{t.roles.finance}</option>
@@ -2032,8 +2054,19 @@ export const AuditModule: React.FC = () => {
                           <td className="py-2.5 px-4">
                             <button
                               type="button"
-                              onClick={() => void updateSystemUser(u.id, { active: !u.active })}
-                              className={`px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                              disabled={isProtected || cannotEditPrivileged}
+                              onClick={async () => {
+                                const res = await updateSystemUser(u.id, { active: !u.active });
+                                if (!res.ok) {
+                                  setStatusMessage({
+                                    ok: false,
+                                    text: res.error ?? 'Failed to update account status.',
+                                  });
+                                }
+                              }}
+                              className={`px-2.5 py-1 rounded border font-semibold disabled:opacity-60 disabled:cursor-not-allowed ${
+                                isProtected || cannotEditPrivileged ? '' : 'cursor-pointer'
+                              } ${
                                 u.active
                                   ? 'bg-[#ECFDF5] text-[#2E5A3D] border-emerald-200'
                                   : 'bg-slate-100 text-slate-600 border-slate-300'
@@ -2044,14 +2077,16 @@ export const AuditModule: React.FC = () => {
                           </td>
                           <td className="py-2.5 px-4 text-right">
                             <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => openEditUserModal(u)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded-lg hover:bg-amber-50 cursor-pointer font-semibold"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Edit</span>
-                              </button>
+                              {!cannotEditPrivileged && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditUserModal(u)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded-lg hover:bg-amber-50 cursor-pointer font-semibold"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Edit</span>
+                                </button>
+                              )}
                               {!isProtected &&
                                 (confirmDeleteUserId === u.id ? (
                                   <div className="inline-flex items-center gap-1">
@@ -2265,7 +2300,7 @@ export const AuditModule: React.FC = () => {
                   required
                   value={uUsername}
                   onChange={(e) => setUUsername(e.target.value)}
-                  placeholder="Username (Hotel)"
+                  placeholder="Username (e.g. cashier)"
                   className="px-3 py-2 border border-slate-300 rounded-lg font-mono"
                 />
                 <input
@@ -2315,11 +2350,20 @@ export const AuditModule: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <select
                   value={uRole}
+                  disabled={Boolean(
+                    editingUserId &&
+                      (db.users.find((x) => x.id === editingUserId)?.role === 'owner' ||
+                        editingUserId === activeUser.id)
+                  )}
                   onChange={(e) => setURole(e.target.value as UserRole)}
-                  className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  className="px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-500"
                 >
-                  {activeUser.role === 'owner' && <option value="owner">{t.roles.owner}</option>}
-                  {activeUser.role === 'owner' && <option value="itadmin">{t.roles.itadmin}</option>}
+                  {(activeUser.role === 'owner' || uRole === 'owner') && (
+                    <option value="owner">{t.roles.owner}</option>
+                  )}
+                  {(activeUser.role === 'owner' || uRole === 'itadmin') && (
+                    <option value="itadmin">{t.roles.itadmin}</option>
+                  )}
                   <option value="audit">{t.roles.audit}</option>
                   <option value="manager">{t.roles.manager}</option>
                   <option value="finance">{t.roles.finance}</option>
@@ -2333,10 +2377,9 @@ export const AuditModule: React.FC = () => {
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
-                  required
                   value={uPin}
                   onChange={(e) => setUPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="PIN (4-6 digits)"
+                  placeholder="PIN (4-6 digits, optional)"
                   className="px-3 py-2 border border-slate-300 rounded-lg font-mono"
                 />
               </div>

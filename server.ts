@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -41,6 +42,7 @@ interface StoredAuthUser {
   role: ServerRole;
   active: boolean;
   passwordHash: string;
+  pinCode?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -130,6 +132,13 @@ function sanitizePublicUser(u: StoredAuthUser) {
     active: u.active,
     createdAt: u.createdAt,
     updatedAt: u.updatedAt,
+  };
+}
+
+function sanitizeAdminUser(u: StoredAuthUser) {
+  return {
+    ...sanitizePublicUser(u),
+    ...(u.pinCode ? { pinCode: u.pinCode } : {}),
   };
 }
 
@@ -503,11 +512,11 @@ async function createApp() {
     const staffPassword = String(req.body?.staffPassword ?? '');
     const createStarterStaff = Boolean(req.body?.createStarterStaff);
 
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Admin password must be between 6 and 128 characters.' });
+    if (password.length < 4 || password.length > 128) {
+      res.status(400).json({ error: 'Owner password must be between 4 and 128 characters.' });
       return;
     }
-    if (createStarterStaff && (staffPassword.length < 4 || staffPassword.length > 128)) {
+    if (createStarterStaff && staffPassword.trim() && (staffPassword.trim().length < 4 || staffPassword.trim().length > 128)) {
       res.status(400).json({ error: 'Starter staff password must be at least 4 characters.' });
       return;
     }
@@ -535,7 +544,7 @@ async function createApp() {
       > = [
         {
           id: 'usr-manager',
-          username: 'hotel',
+          username: 'manager',
           name: 'Ato Samuel Tadesse',
           amharicName: 'አቶ ሳሙኤል ታደሰ',
           email: 'samuel.manager@sidamarediethotel.et',
@@ -546,7 +555,7 @@ async function createApp() {
         },
         {
           id: 'usr-store',
-          username: 'hotel',
+          username: 'storekeeper',
           name: 'Ato Dawit Lemma',
           amharicName: 'አቶ ዳዊት ለማ (ስቶር ኪፐር)',
           email: 'dawit.store@sidamarediethotel.et',
@@ -557,7 +566,7 @@ async function createApp() {
         },
         {
           id: 'usr-cashier',
-          username: 'hotel',
+          username: 'cashier',
           name: 'Selamawit Girma',
           amharicName: 'ሰላማዊት ግርማ (ገንዘብ ተቀባይ)',
           email: 'selam.cashier@sidamarediethotel.et',
@@ -568,18 +577,18 @@ async function createApp() {
         },
         {
           id: 'usr-waiter',
-          username: 'hotel',
+          username: 'waiter',
           name: 'Abebe Kebede',
           amharicName: 'አበበ ከበደ (አስተናጋጅ)',
           email: 'abebe.waiter@sidamarediethotel.et',
           phone: '+251 916 320 441',
           role: 'waiter',
           active: true,
-          defaultPass: staffPassword || 'waiter123',
+          defaultPass: staffPassword.trim() || 'waiter123',
         },
         {
           id: 'usr-kitchen',
-          username: 'hotel',
+          username: 'kitchen',
           name: 'Chef Tigist Hailu',
           amharicName: 'ሼፍ ትግስት ኃይሉ (ወጥ ቤት)',
           email: 'tigist.kitchen@sidamarediethotel.et',
@@ -590,7 +599,7 @@ async function createApp() {
         },
         {
           id: 'usr-finance',
-          username: 'hotel',
+          username: 'finance',
           name: 'W/ro Tigist Alemu',
           amharicName: 'ወ/ሮ ትግስት አለሙ (ፋይናንስ)',
           email: 'tigist.finance@sidamarediethotel.et',
@@ -601,7 +610,7 @@ async function createApp() {
         },
         {
           id: 'usr-barman',
-          username: 'hotel',
+          username: 'barman',
           name: 'Bereket Shiferaw',
           amharicName: 'በረከት ሽፈራው (ባር ማን)',
           email: 'bereket.bar@sidamarediethotel.et',
@@ -612,7 +621,7 @@ async function createApp() {
         },
         {
           id: 'usr-audit',
-          username: 'hotel',
+          username: 'audit',
           name: 'Administration',
           amharicName: 'አድሚንስትሬሽን',
           email: 'audit.admin@sidamarediethotel.et',
@@ -622,9 +631,13 @@ async function createApp() {
           defaultPass: 'admin123',
         },
       ];
+      const usedStarterPasswords = new Set<string>([password]);
       for (const s of starterProfiles) {
         const { defaultPass, ...profileFields } = s;
-        const passToHash = defaultPass === password ? `${defaultPass}_role` : defaultPass;
+        const passToHash = usedStarterPasswords.has(defaultPass)
+          ? `${s.role}123`
+          : defaultPass;
+        usedStarterPasswords.add(passToHash);
         users.push({
           ...profileFields,
           passwordHash: hashPassword(passToHash),
@@ -656,10 +669,6 @@ async function createApp() {
     const username = normalizeUsername(rawUsername);
     const email = rawUsername.toLowerCase();
     const password = String(req.body?.password ?? '');
-    const requestedRoleRaw = String(req.body?.role ?? '').trim().toLowerCase();
-    const hasExplicitRole = VALID_ROLES.has(requestedRoleRaw as ServerRole);
-    const requestedRole = requestedRoleRaw as ServerRole;
-    const hotelLogin = username === 'hotel';
 
     if (!username || !password) {
       res.status(400).json({ error: 'Username and password are required.' });
@@ -668,22 +677,23 @@ async function createApp() {
 
     const store = loadAuthStore();
     const envAdminPass = getEnvAdminPassword();
+    const storedOwner = store.users.find((u) => u.role === 'owner');
 
-    // Environment ADMIN_PASSWORD always overrides admin fallback if matched for 'admin', 'owner', or unified 'hotel'
+    // Environment ADMIN_PASSWORD always overrides admin fallback if matched for owner username or email
     if (
       envAdminPass &&
       (username === 'admin' ||
         username === 'owner' ||
-        email === 'misganalead28@gmail.com' ||
-        (hotelLogin && (!hasExplicitRole || requestedRole === 'owner')))
+        (storedOwner && username === storedOwner.username) ||
+        email === 'misganalead28@gmail.com')
     ) {
       const a = Buffer.from(password, 'utf8');
       const b = Buffer.from(envAdminPass, 'utf8');
       if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
         const existingAdmin = {
-          ...(store.users.find((u) => u.role === 'owner') ?? {
+          ...(storedOwner ?? {
             id: 'usr-owner',
-            username: 'hotel',
+            username: 'owner',
             phone: '+251 916 821 004',
             role: 'owner' as ServerRole,
             active: true,
@@ -712,20 +722,13 @@ async function createApp() {
     if (username === 'store') usernameAliases.add('storekeeper');
     if (username === 'storekeeper') usernameAliases.add('store');
 
-    // Unified Hotel login identifies the exact role from the user's unique password
-    const candidates = hotelLogin
-      ? hasExplicitRole
-        ? store.users.filter((u) => u.role === requestedRole && (u.username === 'hotel' || u.username === requestedRole))
-        : store.users.filter((u) => u.username === 'hotel')
-      : store.users.filter((u) => usernameAliases.has(u.username) || u.email.toLowerCase() === email);
+    const candidates = store.users.filter(
+      (u) => usernameAliases.has(u.username) || u.email.toLowerCase() === email
+    );
 
-    const matches = candidates.filter((u) => verifyPassword(password, u.passwordHash));
-    if (matches.length > 1) {
-      res.status(401).json({
-        error: 'More than one Hotel role uses this password. Ask Owner or Administration to assign unique passwords per role.',
-      });
-      return;
-    }
+    const allMatches = candidates.filter((u) => verifyPassword(password, u.passwordHash));
+    const activeMatches = allMatches.filter((u) => u.active);
+    const matches = activeMatches.length > 0 ? activeMatches : allMatches;
     const user = matches[0];
     if (!user) {
       res.status(401).json({ error: 'Invalid Username or Password.' });
@@ -826,13 +829,6 @@ async function createApp() {
       res.status(401).json({ error: 'Current password is incorrect.' });
       return;
     }
-    if (
-      user.username === 'hotel' &&
-      store.users.some((u, i) => i !== idx && u.username === 'hotel' && verifyPassword(newPassword, u.passwordHash))
-    ) {
-      res.status(409).json({ error: 'Another Hotel role already uses that password. Choose a unique password.' });
-      return;
-    }
     store.users[idx] = { ...user, passwordHash: hashPassword(newPassword), updatedAt: new Date().toISOString() };
     saveAuthStore(store);
     res.json({ ok: true });
@@ -844,7 +840,7 @@ async function createApp() {
       return;
     }
     const store = loadAuthStore();
-    res.json({ users: store.users.map(sanitizePublicUser) });
+    res.json({ users: store.users.map(sanitizeAdminUser) });
   });
 
   app.post('/api/auth/users', requireAuth, (req: AuthedRequest, res) => {
@@ -853,8 +849,9 @@ async function createApp() {
       return;
     }
 
-    const username = normalizeUsername(req.body?.username || 'hotel') || 'hotel';
+    const username = normalizeUsername(req.body?.username);
     const password = String(req.body?.password ?? '');
+    const rawPin = req.body?.pinCode !== undefined ? String(req.body.pinCode).trim() : '';
     const name = String(req.body?.name ?? '').trim();
     const amharicName = String(req.body?.amharicName ?? name).trim();
     const email = String(req.body?.email ?? `${username}-${Date.now()}@sidamarediethotel.et`).trim().toLowerCase();
@@ -874,6 +871,10 @@ async function createApp() {
       res.status(400).json({ error: 'Password must be between 4 and 128 characters.' });
       return;
     }
+    if (rawPin && !/^\d{4,6}$/.test(rawPin)) {
+      res.status(400).json({ error: 'Staff PIN must be 4 to 6 digits.' });
+      return;
+    }
     if (!name) {
       res.status(400).json({ error: 'Full name is required.' });
       return;
@@ -884,15 +885,8 @@ async function createApp() {
     }
 
     const store = loadAuthStore();
-    if (username !== 'hotel' && store.users.some((u) => u.username === username)) {
+    if (store.users.some((u) => u.username === username)) {
       res.status(409).json({ error: `Username "${username}" already exists.` });
-      return;
-    }
-    if (
-      username === 'hotel' &&
-      store.users.some((u) => u.username === 'hotel' && verifyPassword(password, u.passwordHash))
-    ) {
-      res.status(409).json({ error: 'Another Hotel account already uses this password. Assign a unique password.' });
       return;
     }
 
@@ -907,13 +901,14 @@ async function createApp() {
       role,
       active,
       passwordHash: hashPassword(password),
+      ...(rawPin ? { pinCode: rawPin } : {}),
       createdAt: now,
       updatedAt: now,
     };
 
     store.users.push(created);
     saveAuthStore(store);
-    res.status(201).json({ user: sanitizePublicUser(created) });
+    res.status(201).json({ user: sanitizeAdminUser(created) });
   });
 
   app.patch('/api/auth/users/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -931,8 +926,8 @@ async function createApp() {
     }
 
     const current = store.users[idx];
-    if (req.authSession.role !== 'owner' && current.role === 'owner') {
-      res.status(403).json({ error: 'Only Owner can modify the Owner account.' });
+    if (req.authSession.role !== 'owner' && (current.role === 'owner' || current.role === 'itadmin')) {
+      res.status(403).json({ error: 'Only Owner can modify the Owner or System Admin account.' });
       return;
     }
     const nextUsername =
@@ -941,10 +936,7 @@ async function createApp() {
       res.status(400).json({ error: 'Valid username is required.' });
       return;
     }
-    if (
-      nextUsername !== 'hotel' &&
-      store.users.some((u, i) => i !== idx && u.username === nextUsername)
-    ) {
+    if (store.users.some((u, i) => i !== idx && u.username === nextUsername)) {
       res.status(409).json({ error: `Username "${nextUsername}" is already taken.` });
       return;
     }
@@ -955,14 +947,17 @@ async function createApp() {
         res.status(400).json({ error: 'New password must be 4 to 128 characters.' });
         return;
       }
-      if (
-        nextUsername === 'hotel' &&
-        store.users.some((u, i) => i !== idx && u.username === 'hotel' && verifyPassword(req.body.password, u.passwordHash))
-      ) {
-        res.status(409).json({ error: 'Another Hotel role already uses this password. Choose a unique password.' });
+      nextHash = hashPassword(req.body.password);
+    }
+
+    let nextPin = current.pinCode;
+    if (req.body?.pinCode !== undefined) {
+      const cleanedPin = String(req.body.pinCode ?? '').trim();
+      if (cleanedPin && !/^\d{4,6}$/.test(cleanedPin)) {
+        res.status(400).json({ error: 'Staff PIN must be 4 to 6 digits.' });
         return;
       }
-      nextHash = hashPassword(req.body.password);
+      nextPin = cleanedPin || undefined;
     }
 
     const nextRole = req.body?.role ? (String(req.body.role) as ServerRole) : current.role;
@@ -972,6 +967,20 @@ async function createApp() {
     }
     if (!VALID_ROLES.has(nextRole)) {
       res.status(400).json({ error: 'Invalid role.' });
+      return;
+    }
+    if (current.role === 'owner' && nextRole !== 'owner') {
+      res.status(400).json({ error: 'The Owner role cannot be changed.' });
+      return;
+    }
+    if (targetId === req.authSession.userId && nextRole !== current.role) {
+      res.status(400).json({ error: 'You cannot change the role of your currently signed-in account.' });
+      return;
+    }
+
+    const nextActive = typeof req.body?.active === 'boolean' ? req.body.active : current.active;
+    if ((current.role === 'owner' || targetId === req.authSession.userId) && !nextActive) {
+      res.status(400).json({ error: 'The Owner or currently signed-in account cannot be deactivated.' });
       return;
     }
 
@@ -989,14 +998,15 @@ async function createApp() {
           : current.email,
       phone: req.body?.phone !== undefined ? String(req.body.phone).trim() : current.phone,
       role: nextRole,
-      active: typeof req.body?.active === 'boolean' ? req.body.active : current.active,
+      active: nextActive,
       passwordHash: nextHash,
+      pinCode: nextPin,
       updatedAt: new Date().toISOString(),
     };
 
     store.users[idx] = updated;
     saveAuthStore(store);
-    res.json({ user: sanitizePublicUser(updated) });
+    res.json({ user: sanitizeAdminUser(updated) });
   });
 
   app.delete('/api/auth/users/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -1073,10 +1083,19 @@ async function createApp() {
     res.json({ ok: true });
   });
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        ...(process.env.DISABLE_HMR === 'true'
+          ? { hmr: false }
+          : { hmr: { server: httpServer } }),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1088,7 +1107,7 @@ async function createApp() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }

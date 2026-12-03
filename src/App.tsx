@@ -4,7 +4,6 @@ import { AuthGate } from './components/auth/AuthGate';
 import { BarModule } from './components/bar/BarModule';
 import { CashierModule } from './components/cashier/CashierModule';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { ExecutiveDashboard } from './components/dashboard/ExecutiveDashboard';
 import { FinanceModule } from './components/finance/FinanceModule';
 import { KitchenModule } from './components/kitchen/KitchenModule';
 import { AppShell } from './components/layout/AppShell';
@@ -19,7 +18,7 @@ function checkIsMenuRoute(): boolean {
   return window.location.pathname === '/menu' || window.location.hash === '#/menu';
 }
 
-const ActiveModuleView: React.FC<{ onOpenPublicMenu: () => void }> = ({ onOpenPublicMenu }) => {
+const ActiveModuleView: React.FC = () => {
   const { activeModule, permissions } = useHotel();
 
   const resolved = permissions.modules.includes(activeModule)
@@ -27,8 +26,6 @@ const ActiveModuleView: React.FC<{ onOpenPublicMenu: () => void }> = ({ onOpenPu
     : permissions.modules[0];
 
   switch (resolved) {
-    case 'dashboard':
-      return <ExecutiveDashboard onOpenPublicMenu={onOpenPublicMenu} />;
     case 'owner_manager':
       return <OwnerManagerModule />;
     case 'cashier':
@@ -44,7 +41,7 @@ const ActiveModuleView: React.FC<{ onOpenPublicMenu: () => void }> = ({ onOpenPu
     case 'audit':
       return <AuditModule />;
     default:
-      return <ExecutiveDashboard onOpenPublicMenu={onOpenPublicMenu} />;
+      return <OwnerManagerModule />;
   }
 };
 
@@ -132,7 +129,7 @@ const AuthenticatedApp: React.FC = () => {
 
   return (
     <AppShell>
-      <ActiveModuleView onOpenPublicMenu={openPublicMenu} />
+      <ActiveModuleView />
     </AppShell>
   );
 };

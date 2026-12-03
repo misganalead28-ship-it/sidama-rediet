@@ -7,7 +7,7 @@ interface PrintHeaderProps {
   reportSubtitle?: string;
 }
 
-const BRAND_LOGO_URL = '/assets/aistudio/Sidama_Rediet__Culinary_Heritage_Emblem_a04ee9a4.png';
+const BRAND_LOGO_URL = '/assets/aistudio/Sidama_Rediet_Hotel_Logo_dc875741.png';
 
 export const PrintHeader: React.FC<PrintHeaderProps> = ({ reportTitle, reportSubtitle }) => {
   const { calendarMode, language, activeUser } = useHotel();
@@ -17,7 +17,7 @@ export const PrintHeader: React.FC<PrintHeaderProps> = ({ reportTitle, reportSub
     <div className="hidden print-only mb-6 border-b-2 border-slate-900 pb-4">
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-16 h-12 rounded bg-amber-50 border border-amber-200 overflow-hidden flex items-center justify-center shrink-0">
+          <div className="w-20 h-14 rounded bg-white border border-amber-200 p-0.5 overflow-hidden flex items-center justify-center shrink-0">
             <img
               src={BRAND_LOGO_URL}
               alt="Sidama Rediet Hotel"
