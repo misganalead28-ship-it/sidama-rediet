@@ -33,19 +33,19 @@ export default defineConfig(() => {
           start_url: '/',
           icons: [
             {
-              src: 'pwa-192x192.png',
+              src: 'https://hebbkx1anhila5yf.public.blob.vercel-storage.com/Minimalist%20SR%20Hotel%20Emblem-cDC4drlHuJWMxHJsZunZRMnLVfWUZ5.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-512x512.png',
+              src: 'https://hebbkx1anhila5yf.public.blob.vercel-storage.com/Minimalist%20SR%20Hotel%20Emblem-cDC4drlHuJWMxHJsZunZRMnLVfWUZ5.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-maskable-512x512.png',
+              src: 'https://hebbkx1anhila5yf.public.blob.vercel-storage.com/Minimalist%20SR%20Hotel%20Emblem-cDC4drlHuJWMxHJsZunZRMnLVfWUZ5.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
