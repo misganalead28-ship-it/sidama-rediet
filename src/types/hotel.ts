@@ -24,6 +24,44 @@ export interface SystemUser {
   phone: string;
   pinCode?: string;
   active: boolean;
+  customModules?: AppModule[];
+  customPermissions?: Partial<Record<PermissionCapabilityKey, boolean>>;
+}
+
+export type PermissionCapabilityKey =
+  | 'canManageUsers'
+  | 'canCleanTestData'
+  | 'canApproveExpenses'
+  | 'canApproveOwnerRequests'
+  | 'canDeleteFinancial'
+  | 'canRunPayroll'
+  | 'canManageInventory'
+  | 'canRequestStock'
+  | 'canLogWastage'
+  | 'canRecordSales'
+  | 'canRecordBarSalesOnly'
+  | 'canRecordFullExpenses'
+  | 'canRecordPettyCash'
+  | 'canViewFullPL'
+  | 'canTakeOrders'
+  | 'canProcessPosPayment'
+  | 'canManageMenu'
+  | 'canUpdateKdsKitchen'
+  | 'canUpdateKdsBar'
+  | 'canVoidOrDiscountWithoutApproval';
+
+export interface RolePermissionConfig {
+  id: UserRole;
+  role: UserRole;
+  label: string;
+  amharicLabel: string;
+  active: boolean;
+  modules: AppModule[];
+  capabilities: Record<PermissionCapabilityKey, boolean>;
+  passwordHash?: string; // Stored only in server/offline salted verifier, stripped from UI DTO
+  passwordCustomized?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface UserGrant {
@@ -294,9 +332,25 @@ export interface BonoHandoverEntry {
   exceptionType?: BonoExceptionType;
   notes?: string;
   transactionId?: string;
+  carryover?: boolean;
+  carryoverAccepted?: boolean;
+  highValueAlert?: boolean;
+  openedBy?: string;
+  openedAt?: string;
   createdBy: string;
   acceptedBy?: string;
   acceptedAt?: string;
+  createdAt: string;
+}
+
+export interface JebenaBatchEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  batchCount: number;
+  cupsEstimated?: number;
+  coffeeKgUsed?: number;
+  notes?: string;
+  recordedBy: string;
   createdAt: string;
 }
 
@@ -310,6 +364,9 @@ export interface CashierHandover {
   cashDigitalTotal?: number; // ETB cash + digital portion
   cashierName: string;
   notes?: string;
+  openBonoCount?: number;
+  overrideReason?: string;
+  overrideBy?: string;
   status: 'Submitted to Finance' | 'Received by Finance';
   receivedBy?: string;
   receivedDate?: string;
@@ -413,6 +470,7 @@ export interface MenuItem {
   station: OrderStation;
   price: number; // Selling price in ETB
   available: boolean;
+  unavailableDate?: string; // YYYY-MM-DD for same-day "Unavailable Today" toggle
   recipe: RecipeIngredient[];
 }
 
@@ -660,6 +718,8 @@ export interface HotelDatabase {
   payrollRuns: PayrollRun[];
   transactions: FinancialTransaction[];
   auditLogs: AuditLogEntry[];
+  rolePermissions?: RolePermissionConfig[];
+  jebenaBatches?: JebenaBatchEntry[];
 }
 
 export type AppModule =

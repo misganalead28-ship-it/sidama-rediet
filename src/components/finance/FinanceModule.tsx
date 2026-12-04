@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRightLeft,
   BookOpen,
   Check,
   CheckCircle2,
   CreditCard,
-  Eye,
-  EyeOff,
   FileText,
   Lock,
   Plus,
@@ -35,6 +34,7 @@ import {
 } from '../../utils/ethiopianCalendar';
 import { exportToCSV, triggerA4Print } from '../../utils/exportUtils';
 import { computePayrollLine, round2 } from '../../utils/payrollTax';
+import { hasDuplicatePaymentReference, isDigitalBankMethod } from '../../utils/staffHelpers';
 import { PrintHeader } from '../common/PrintHeader';
 import { TableExportBar } from '../common/TableExportBar';
 
@@ -75,6 +75,7 @@ const STAFF_ROLE_OPTIONS: Array<{
   { label: 'Finance', amLabel: 'ፋይናንስ', roleTitle: 'Finance Officer', department: 'Finance & Store' },
   { label: 'Storekeeper', amLabel: 'ስቶር ኪፐር', roleTitle: 'Storekeeper', department: 'Finance & Store' },
   { label: 'Cashier', amLabel: 'ካሸር', roleTitle: 'Cashier', department: 'Finance & Store' },
+  { label: 'Waiter / አስተናጋጅ', amLabel: 'አስተናጋጅ (Waiter)', roleTitle: 'Waiter', department: 'Bar & Restaurant' },
   { label: 'Barman', amLabel: 'ባር', roleTitle: 'Barman', department: 'Bar & Restaurant' },
   { label: 'Chef / Kitchen', amLabel: 'ኪችን', roleTitle: 'Chef / Kitchen', department: 'Kitchen' },
   { label: 'Cleaner / Facility', amLabel: 'ጽዳት ሰራተኛ', roleTitle: 'Cleaner / Facility', department: 'Cleaning & Facility' },
@@ -90,6 +91,7 @@ export const FinanceModule: React.FC = () => {
     permissions,
     registerHeaderTasks,
     activeTaskId,
+    setActiveTaskId,
     isDateLocked,
     receiveCashierHandover,
     submitFinanceToOwner,
@@ -108,7 +110,19 @@ export const FinanceModule: React.FC = () => {
   const todayLocked = isDateLocked(todayISO);
 
   const [ledgerSubView, setLedgerSubView] = useState<LedgerSubView>('ledger');
+  const [handoverSubView, setHandoverSubView] = useState<'receive' | 'submit'>('receive');
+  const [payrollSubView, setPayrollSubView] = useState<'sheet' | 'directory'>('sheet');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const runLocked = (key: string, fn: () => void) => {
+    if (busyKey !== null) return;
+    setBusyKey(key);
+    try {
+      fn();
+    } finally {
+      window.setTimeout(() => setBusyKey(null), 350);
+    }
+  };
 
   // Owner submission state
   const [ownerPeriod, setOwnerPeriod] = useState(`Finance Summary (${todayISO})`);
@@ -118,7 +132,6 @@ export const FinanceModule: React.FC = () => {
   const [monthKey, setMonthKey] = useState(todayISO.slice(0, 7));
   const [globalPensionEnabled, setGlobalPensionEnabled] = useState(true);
   const [adjustments, setAdjustments] = useState<Record<string, PayrollAdjustment>>({});
-  const [showStaffDirectory, setShowStaffDirectory] = useState(false);
   const [showLoansModal, setShowLoansModal] = useState(false);
   const [showAddStaffModal, setShowAddStaffModal] = useState(false);
   const [confirmDeleteEmp, setConfirmDeleteEmp] = useState<{
@@ -159,6 +172,17 @@ export const FinanceModule: React.FC = () => {
   const [txMethod, setTxMethod] = useState<PaymentMethod>('Cash');
   const [txRef, setTxRef] = useState('');
   const [txDesc, setTxDesc] = useState('');
+
+  const txDupCheck = useMemo(
+    () =>
+      hasDuplicatePaymentReference(
+        txRef,
+        txMethod,
+        db.transactions,
+        db.bonoHandoverEntries
+      ),
+    [txRef, txMethod, db.transactions, db.bonoHandoverEntries]
+  );
 
   // Valid non-rejected transactions
   const activeTransactions = useMemo(
@@ -302,8 +326,12 @@ export const FinanceModule: React.FC = () => {
       'finance',
       [
         {
+          id: 'transactions',
+          label: language === 'am' ? 'ገቢ እና ወጪ' : 'Income & Expenses',
+        },
+        {
           id: 'journal',
-          label: language === 'am' ? 'ጆርናል እና ገቢ/ወጪ' : 'Journal & Transactions',
+          label: language === 'am' ? 'የሁለትዮሽ ጆርናል' : 'Double-Entry Journal',
         },
         {
           id: 'ledger_tb',
@@ -319,11 +347,17 @@ export const FinanceModule: React.FC = () => {
           badge: pendingHandovers.length > 0 ? pendingHandovers.length : undefined,
         },
       ],
-      'journal'
+      'transactions'
     );
   }, [registerHeaderTasks, language, pendingHandovers.length]);
 
-  const currentTask = activeTaskId || 'journal';
+  useEffect(() => {
+    setLedgerSubView('ledger');
+    setHandoverSubView('receive');
+    setPayrollSubView('sheet');
+  }, [activeTaskId]);
+
+  const currentTask = activeTaskId || 'transactions';
 
   const updateAdjustment = (
     employeeId: string,
@@ -355,63 +389,70 @@ export const FinanceModule: React.FC = () => {
       });
       return;
     }
-    const run = finalizePayrollRun({
-      monthKey,
-      adjustments,
-      globalPensionEnabled,
-    });
-    setAdjustments({});
-    setFeedback({
-      ok: true,
-      text:
-        language === 'am'
-          ? `የ${run.monthKey} ደሞዝ (${formatETB(run.totalNetPay)}) ለባለቤት ፍቃድ ተልኳል።`
-          : `Payroll for ${run.monthKey} (${formatETB(run.totalNetPay)}) submitted for Owner approval.`,
+    runLocked('payroll', () => {
+      const run = finalizePayrollRun({
+        monthKey,
+        adjustments,
+        globalPensionEnabled,
+      });
+      setAdjustments({});
+      setFeedback({
+        ok: true,
+        text:
+          language === 'am'
+            ? `የ${run.monthKey} ደሞዝ (${formatETB(run.totalNetPay)}) ለባለቤት ፍቃድ ተልኳል።`
+            : `Payroll for ${run.monthKey} (${formatETB(run.totalNetPay)}) submitted for Owner approval.`,
+      });
     });
   };
 
   const handleAddStaffSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!empName.trim() || !empBasic) return;
-    addEmployee({
-      employeeCode: empCode.trim() || `SRH-${String(db.employees.length + 1).padStart(3, '0')}`,
-      name: empName.trim(),
-      amharicName: empAmName.trim() || empName.trim(),
-      roleTitle: empRole,
-      department: empDept,
-      basicSalary: Number(empBasic) || 0,
-      transportAllowance: Number(empTrans) || 0,
-      positionAllowance: Number(empPos) || 0,
-      bankOrTelebirr: empBank.trim() || 'Cash / Telebirr',
-      hireDate: empHire,
-      status: 'Active',
-    });
-    setShowAddStaffModal(false);
-    setEmpCode('');
-    setEmpName('');
-    setEmpAmName('');
-    setEmpBasic('');
-    setEmpBank('');
-    setFeedback({
-      ok: true,
-      text: language === 'am' ? 'አዲስ ሰራተኛ ተመዝግቧል።' : 'Employee registered.',
+    runLocked('add-staff', () => {
+      addEmployee({
+        employeeCode: empCode.trim() || `SRH-${String(db.employees.length + 1).padStart(3, '0')}`,
+        name: empName.trim(),
+        amharicName: empAmName.trim() || empName.trim(),
+        roleTitle: empRole,
+        department: empDept,
+        basicSalary: Number(empBasic) || 0,
+        transportAllowance: Number(empTrans) || 0,
+        positionAllowance: Number(empPos) || 0,
+        bankOrTelebirr: empBank.trim() || 'Cash / Telebirr',
+        hireDate: empHire,
+        status: 'Active',
+      });
+      setShowAddStaffModal(false);
+      setEmpCode('');
+      setEmpName('');
+      setEmpAmName('');
+      setEmpBasic('');
+      setEmpBank('');
+      setFeedback({
+        ok: true,
+        text: language === 'am' ? 'አዲስ ሰራተኛ ተመዝግቧል።' : 'Employee registered.',
+      });
     });
   };
 
   const handleConfirmDeleteEmployee = () => {
     if (!confirmDeleteEmp) return;
-    const res = deleteEmployee(confirmDeleteEmp.id);
-    setConfirmDeleteEmp(null);
-    if (!res.ok) {
-      setFeedback({ ok: false, text: res.error ?? 'Failed to delete employee.' });
-      return;
-    }
-    setFeedback({
-      ok: true,
-      text:
-        language === 'am'
-          ? `ሰራተኛ ${confirmDeleteEmp.name} (${confirmDeleteEmp.code}) ተሰርዟል።`
-          : `Employee ${confirmDeleteEmp.name} (${confirmDeleteEmp.code}) deleted.`,
+    runLocked(`del-emp-${confirmDeleteEmp.id}`, () => {
+      const target = confirmDeleteEmp;
+      const res = deleteEmployee(target.id);
+      setConfirmDeleteEmp(null);
+      if (!res.ok) {
+        setFeedback({ ok: false, text: res.error ?? 'Failed to delete employee.' });
+        return;
+      }
+      setFeedback({
+        ok: true,
+        text:
+          language === 'am'
+            ? `ሰራተኛ ${target.name} (${target.code}) ተሰርዟል።`
+            : `Employee ${target.name} (${target.code}) deleted.`,
+      });
     });
   };
 
@@ -422,23 +463,25 @@ export const FinanceModule: React.FC = () => {
     const installment =
       loanType === 'Salary Advance' ? principal : Number(loanInstallment) || principal;
     if (!targetEmpId || principal <= 0) return;
-    addStaffLoan({
-      employeeId: targetEmpId,
-      type: loanType,
-      principalAmount: principal,
-      monthlyInstallment: installment,
-      issuedDate: todayISO,
-      reason: loanReason.trim() || `${loanType} disbursement`,
-    });
-    setLoanAmount('');
-    setLoanInstallment('');
-    setLoanReason('');
-    setFeedback({
-      ok: true,
-      text:
-        language === 'am'
-          ? `${formatETB(principal)} ${loanType} ተመዝግቧል።`
-          : `Recorded ${loanType} of ${formatETB(principal)}.`,
+    runLocked('add-loan', () => {
+      addStaffLoan({
+        employeeId: targetEmpId,
+        type: loanType,
+        principalAmount: principal,
+        monthlyInstallment: installment,
+        issuedDate: todayISO,
+        reason: loanReason.trim() || `${loanType} disbursement`,
+      });
+      setLoanAmount('');
+      setLoanInstallment('');
+      setLoanReason('');
+      setFeedback({
+        ok: true,
+        text:
+          language === 'am'
+            ? `${formatETB(principal)} ${loanType} ተመዝግቧል።`
+            : `Recorded ${loanType} of ${formatETB(principal)}.`,
+      });
     });
   };
 
@@ -446,30 +489,42 @@ export const FinanceModule: React.FC = () => {
     e.preventDefault();
     const amt = Number(txAmount);
     if (!txModalType || amt <= 0) return;
-    const category = txModalType === 'income' ? txIncomeCat : txExpenseCat;
-    const res = addTransaction({
-      date: txDate,
-      type: txModalType,
-      category,
-      description: txDesc.trim() || `${category} (${txMethod})`,
-      amount: amt,
-      paymentMethod: txMethod,
-      referenceNo: txRef.trim() || `FIN-${Date.now().toString().slice(-5)}`,
-    });
-    if (!res.ok) {
-      setFeedback({ ok: false, text: res.error ?? 'Transaction blocked by Day Lock.' });
+    if (txDupCheck.duplicate) {
+      setFeedback({
+        ok: false,
+        text:
+          language === 'am'
+            ? `ይህ የባንክ / ቴሌብር ማጣቀሻ ቁጥር ቀደም ሲል ጥቅም ላይ ውሏል (${txDupCheck.existingSource ?? ''})።`
+            : `Duplicate Bank / Telebirr reference ID already used (${txDupCheck.existingSource ?? ''}).`,
+      });
       return;
     }
-    setTxModalType(null);
-    setTxAmount('');
-    setTxRef('');
-    setTxDesc('');
-    setFeedback({
-      ok: true,
-      text:
-        language === 'am'
-          ? `${formatETB(amt)} (${category}) ተመዝግቧል።`
-          : `Recorded ${formatETB(amt)} (${category}).`,
+    runLocked('add-tx', () => {
+      const category = txModalType === 'income' ? txIncomeCat : txExpenseCat;
+      const res = addTransaction({
+        date: txDate,
+        type: txModalType,
+        category,
+        description: txDesc.trim() || `${category} (${txMethod})`,
+        amount: amt,
+        paymentMethod: txMethod,
+        referenceNo: txRef.trim() || `FIN-${Date.now().toString().slice(-5)}`,
+      });
+      if (!res.ok) {
+        setFeedback({ ok: false, text: res.error ?? 'Transaction blocked by Day Lock.' });
+        return;
+      }
+      setTxModalType(null);
+      setTxAmount('');
+      setTxRef('');
+      setTxDesc('');
+      setFeedback({
+        ok: true,
+        text:
+          language === 'am'
+            ? `${formatETB(amt)} (${category}) ተመዝግቧል።`
+            : `Recorded ${formatETB(amt)} (${category}).`,
+      });
     });
   };
 
@@ -544,7 +599,105 @@ export const FinanceModule: React.FC = () => {
         </div>
       )}
 
-      {/* TASK 1: DOUBLE-ENTRY JOURNAL */}
+      {/* WORKSPACE SUMMARY */}
+      {currentTask === '__summary__' && (
+        <div className="bg-white border border-amber-200 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-amber-100">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-[#D97706] flex items-center justify-center shrink-0">
+                <BookOpen className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  {language === 'am' ? 'የፋይናንስ ስራ ማጠቃለያ' : 'Finance & Accounting Summary'}
+                </h2>
+                <p className="text-xs text-slate-600">
+                  {language === 'am'
+                    ? 'ከላይ ከሚገኙት የፋይናንስ ተግባራት አንዱን ይምረጡ ወይም ከታች በቀጥታ ይክፈቱ።'
+                    : 'Select any Finance task from the Header above or open a workspace view below.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono font-bold tabular-nums">
+              <span className="px-3 py-1.5 rounded-lg bg-[#ECFDF5] border border-emerald-200 text-[#2E5A3D]">
+                {language === 'am' ? 'የዛሬ ገቢ' : 'Income'}: {formatETB(financialTotals.todayIncome)}
+              </span>
+              <span className="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[#D97706]">
+                {language === 'am' ? 'የተጣራ' : 'Net'}: {formatETB(financialTotals.todayNet)}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => setActiveTaskId('transactions')}
+              className="p-4 rounded-xl border border-amber-200 bg-amber-50/50 hover:bg-amber-100/70 text-left cursor-pointer transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {language === 'am' ? 'ገቢ እና ወጪ' : 'Income & Expenses'}
+              </div>
+              <div className="mt-1 font-mono font-bold text-[#D97706] tabular-nums">
+                {db.transactions.length} {language === 'am' ? 'መዝገቦች' : 'entries'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTaskId('journal')}
+              className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-amber-50 text-left cursor-pointer transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {language === 'am' ? 'የሁለትዮሽ ጆርናል' : 'Double-Entry Journal'}
+              </div>
+              <div className="mt-1 font-mono font-bold text-slate-700 tabular-nums">
+                {journalEntries.length} {language === 'am' ? 'ጆርናል' : 'postings'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTaskId('ledger_tb')}
+              className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-amber-50 text-left cursor-pointer transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {language === 'am' ? 'ሌጀር እና ትሪያል ባላንስ' : 'Ledger & Trial Balance'}
+              </div>
+              <div className="mt-1 font-mono font-bold text-slate-700 tabular-nums">
+                {ledgerAccounts.length} {language === 'am' ? 'ሂሳቦች' : 'accounts'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTaskId('payroll')}
+              className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-amber-50 text-left cursor-pointer transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {language === 'am' ? 'ደሞዝ እና ብድር' : 'Payroll & Staff Loans'}
+              </div>
+              <div className="mt-1 font-mono font-bold text-[#2E5A3D] tabular-nums">
+                {activeEmployees.length} {language === 'am' ? 'ንቁ ሰራተኞች' : 'active staff'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTaskId('handovers')}
+              className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-amber-50 text-left cursor-pointer transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {language === 'am' ? 'የካሸር እና ባለቤት ርክክብ' : 'Cashier & Owner Handovers'}
+              </div>
+              <div className="mt-1 font-mono font-bold text-[#D97706] tabular-nums">
+                {pendingHandovers.length} {language === 'am' ? 'በመጠባበቅ ላይ' : 'pending'}
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TASK 2: DOUBLE-ENTRY JOURNAL */}
       {currentTask === 'journal' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 no-print">
@@ -735,230 +888,283 @@ export const FinanceModule: React.FC = () => {
         </div>
       )}
 
-      {/* TASK 4: CASHIER HANDOVER RECEIPT & OWNER SUBMISSION */}
+      {/* TASK 5: CASHIER HANDOVER RECEIPT & OWNER SUBMISSION */}
       {currentTask === 'handovers' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Receive from Cashier */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <ArrowRightLeft className="w-5 h-5 text-amber-600" />
-                <h2 className="text-base font-bold text-slate-950">
-                  {language === 'am' ? 'ከካሸር መረከብ' : 'Receive Cashier Handover'}
-                </h2>
-              </div>
-              <span className="text-xs font-mono font-bold text-slate-500">
-                {pendingHandovers.length}
-              </span>
-            </div>
-
-            {db.cashierHandovers.length === 0 ? (
-              <p className="text-xs text-slate-500 py-6 text-center">
+        <div className="space-y-4">
+          <div className="bg-white border border-amber-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div className="inline-flex flex-wrap gap-1.5 p-1 bg-[#F8FAFC] border border-slate-200 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setHandoverSubView('receive')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  handoverSubView === 'receive'
+                    ? 'bg-[#D97706] text-white'
+                    : 'text-slate-700 hover:bg-amber-50'
+                }`}
+              >
                 {language === 'am'
-                  ? 'ምንም የካሸር ርክክብ የለም።'
-                  : 'No cashier handovers submitted yet.'}
-              </p>
-            ) : (
-              <div className="space-y-2.5 max-h-96 overflow-y-auto">
-                {db.cashierHandovers.map((h) => {
-                  const locked = isDateLocked(h.date);
-                  return (
-                    <div
-                      key={h.id}
-                      className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${
-                        h.status === 'Submitted to Finance'
-                          ? 'bg-amber-50/70 border-amber-200'
-                          : 'bg-slate-50 border-slate-200'
-                      }`}
-                    >
-                      <div className="space-y-0.5 tabular-nums">
-                        <div className="font-bold text-slate-950 flex items-center gap-1.5">
-                          <span>
-                            {formatDisplayDate(h.date, calendarMode, language)} · {h.cashierName}
-                          </span>
-                          {locked && (
-                            <span className="inline-flex items-center gap-1 text-amber-800 font-semibold">
-                              · <Lock className="w-3 h-3" /> Day Locked
+                  ? `ከካሸር መረከብ (${pendingHandovers.length})`
+                  : `Receive Cashier Handovers (${pendingHandovers.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHandoverSubView('submit')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  handoverSubView === 'submit'
+                    ? 'bg-[#D97706] text-white'
+                    : 'text-slate-700 hover:bg-amber-50'
+                }`}
+              >
+                {language === 'am' ? 'ለባለቤት ማስረከብ' : 'Submit Summary to Owner'}
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {handoverSubView === 'receive' && db.cashierHandovers.length > 0 && (
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `cashier-handovers-${todayISO}`,
+                      ['Date', 'Cashier', 'Cash/Digital', 'Credit', 'Out', 'Net Handover', 'Status', 'Notes'],
+                      db.cashierHandovers.map((h) => [
+                        h.date,
+                        h.cashierName,
+                        h.cashDigitalTotal ?? h.totalIncome,
+                        h.creditTotal ?? 0,
+                        h.totalExpense,
+                        h.netHandoverAmount,
+                        h.status,
+                        h.notes ?? '',
+                      ])
+                    )
+                  }
+                />
+              )}
+              {handoverSubView === 'submit' && db.financeSubmissions.length > 0 && (
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `finance-owner-submissions-${todayISO}`,
+                      ['Period', 'Income', 'Expense', 'Net Balance', 'Submitted By', 'Status'],
+                      db.financeSubmissions.map((sub) => [
+                        sub.periodLabel,
+                        sub.totalIncome,
+                        sub.totalExpense,
+                        sub.netBalance,
+                        sub.submittedBy,
+                        sub.status,
+                      ])
+                    )
+                  }
+                />
+              )}
+            </div>
+          </div>
+
+          {handoverSubView === 'receive' ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <ArrowRightLeft className="w-5 h-5 text-amber-600" />
+                  <h2 className="text-base font-bold text-slate-950">
+                    {language === 'am' ? 'ከካሸር መረከብ' : 'Receive Cashier Handover'}
+                  </h2>
+                </div>
+                <span className="text-xs font-mono font-bold text-slate-500">
+                  {pendingHandovers.length} {language === 'am' ? 'በመጠባበቅ ላይ' : 'pending'}
+                </span>
+              </div>
+
+              {pendingHandovers.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">
+                  {language === 'am'
+                    ? `ምንም በመጠባበቅ ላይ ያለ የካሸር ርክክብ የለም (${db.cashierHandovers.length} የተረከቡት በCSV ይገኛሉ)።`
+                    : `No pending cashier handovers (${db.cashierHandovers.length} archived in CSV export).`}
+                </p>
+              ) : (
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto">
+                  {pendingHandovers.map((h) => {
+                    const locked = isDateLocked(h.date);
+                    return (
+                      <div
+                        key={h.id}
+                        className="p-3.5 rounded-xl border bg-amber-50/70 border-amber-200 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-0.5 tabular-nums">
+                          <div className="font-bold text-slate-950 flex items-center gap-1.5">
+                            <span>
+                              {formatDisplayDate(h.date, calendarMode, language)} · {h.cashierName}
                             </span>
-                          )}
+                            {locked && (
+                              <span className="inline-flex items-center gap-1 text-amber-800 font-semibold">
+                                · <Lock className="w-3 h-3" /> Day Locked
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-slate-600">
+                            Cash/Digital {formatETB(h.cashDigitalTotal ?? h.totalIncome)} · Credit{' '}
+                            {formatETB(h.creditTotal ?? 0)} · Out {formatETB(h.totalExpense)} · Net{' '}
+                            <strong className="font-mono text-slate-950">
+                              {formatETB(h.netHandoverAmount)}
+                            </strong>
+                          </div>
+                          {h.notes && <div className="text-slate-500">{h.notes}</div>}
                         </div>
-                        <div className="text-slate-600">
-                          Cash/Digital {formatETB(h.cashDigitalTotal ?? h.totalIncome)} · Credit{' '}
-                          {formatETB(h.creditTotal ?? 0)} · Out {formatETB(h.totalExpense)} · Net{' '}
-                          <strong className="font-mono text-slate-950">
-                            {formatETB(h.netHandoverAmount)}
-                          </strong>
-                        </div>
-                        {h.notes && <div className="text-slate-500">{h.notes}</div>}
-                      </div>
-                      {h.status === 'Submitted to Finance' ? (
                         <button
                           type="button"
-                          onClick={() => {
-                            const r = receiveCashierHandover(h.id);
-                            setFeedback({
-                              ok: r.ok,
-                              text: r.ok
-                                ? language === 'am'
-                                  ? `${formatETB(h.netHandoverAmount)} ከ${h.cashierName} ተረክቦ ቀኑ ተዘግቷል (Day Locked)።`
-                                  : `Received ${formatETB(h.netHandoverAmount)} from ${h.cashierName} and locked ${h.date}.`
-                                : r.error ?? 'Error',
-                            });
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer shrink-0 no-print transition-colors"
+                          disabled={busyKey !== null}
+                          onClick={() =>
+                            runLocked(`recv-ho-${h.id}`, () => {
+                              const r = receiveCashierHandover(h.id);
+                              setFeedback({
+                                ok: r.ok,
+                                text: r.ok
+                                  ? language === 'am'
+                                    ? `${formatETB(h.netHandoverAmount)} ከ${h.cashierName} ተረክቦ ቀኑ ተዘግቷል (Day Locked)።`
+                                    : `Received ${formatETB(h.netHandoverAmount)} from ${h.cashierName} and locked ${h.date}.`
+                                  : r.error ?? 'Error',
+                              });
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer shrink-0 no-print transition-colors disabled:opacity-50"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>{language === 'am' ? 'ተረከብ' : 'Confirm Receipt'}</span>
                         </button>
-                      ) : (
-                        <span className="font-semibold text-emerald-700 shrink-0">
-                          {h.status}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Submit Summary to Owner */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
-              <Send className="w-5 h-5 text-amber-600" />
-              <h2 className="text-base font-bold text-slate-950">
-                {language === 'am' ? 'ለባለቤት ማስረከብ' : 'Submit Finance Summary to Owner'}
-              </h2>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3 text-xs tabular-nums">
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="text-slate-500">{language === 'am' ? 'የዕለቱ ገቢ' : 'Today Income'}</div>
-                <div className="mt-1 font-mono font-bold text-emerald-700">
-                  {formatETB(financialTotals.todayIncome)}
-                </div>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="text-slate-500">{language === 'am' ? 'የዕለቱ ወጪ' : 'Today Expense'}</div>
-                <div className="mt-1 font-mono font-bold text-rose-700">
-                  {formatETB(financialTotals.todayExpense)}
-                </div>
-              </div>
-              <div className="p-3 rounded-lg bg-[#ECFDF5] border border-emerald-200 text-[#2E5A3D]">
-                <div className="text-emerald-800 font-semibold">
-                  {language === 'am' ? 'የተጣራ ቀሪ' : 'Net Balance'}
-                </div>
-                <div className="mt-1 font-mono font-bold text-emerald-950">
-                  {formatETB(financialTotals.todayNet)}
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <input
-                type="text"
-                value={ownerPeriod}
-                onChange={(e) => setOwnerPeriod(e.target.value)}
-                placeholder="Period label"
-                className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
-              />
-              <input
-                type="text"
-                value={ownerNotes}
-                onChange={(e) => setOwnerNotes(e.target.value)}
-                placeholder={language === 'am' ? 'ማስታወሻ (አማራጭ)' : 'Submission notes (optional)'}
-                className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  const r = submitFinanceToOwner({
-                    periodLabel: ownerPeriod,
-                    totalIncome: financialTotals.todayIncome,
-                    totalExpense: financialTotals.todayExpense,
-                    notes: ownerNotes,
-                  });
-                  setFeedback({
-                    ok: r.ok,
-                    text: r.ok
-                      ? language === 'am'
-                        ? 'የፋይናንስ ሪፖርት ለባለቤት ቀርቧል።'
-                        : 'Finance summary submitted to Owner.'
-                      : r.error ?? 'Error',
-                  });
-                  setOwnerNotes('');
-                }}
-                className="w-full py-3 bg-[#D97706] hover:bg-amber-700 text-white text-sm font-bold rounded-xl cursor-pointer transition-colors"
-              >
-                {language === 'am' ? 'ለባለቤት አስረክብ' : 'Submit Summary to Owner'}
-              </button>
-            </div>
-
-            {db.financeSubmissions.length > 0 && (
-              <div className="pt-3 border-t border-slate-100 space-y-2 max-h-48 overflow-y-auto">
-                {db.financeSubmissions.map((sub) => (
-                  <div
-                    key={sub.id}
-                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-xs tabular-nums"
-                  >
-                    <div>
-                      <div className="font-bold text-slate-900">{sub.periodLabel}</div>
-                      <div className="text-slate-500">
-                        Net {formatETB(sub.netBalance)} · {sub.submittedBy}
                       </div>
-                    </div>
-                    <span
-                      className={`font-semibold ${
-                        sub.status === 'Acknowledged by Owner'
-                          ? 'text-emerald-700'
-                          : 'text-amber-700'
-                      }`}
-                    >
-                      {sub.status}
-                    </span>
-                  </div>
-                ))}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] max-w-2xl">
+              <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+                <Send className="w-5 h-5 text-amber-600" />
+                <h2 className="text-base font-bold text-slate-950">
+                  {language === 'am' ? 'ለባለቤት ማስረከብ' : 'Submit Finance Summary to Owner'}
+                </h2>
               </div>
-            )}
-          </div>
+
+              <div className="grid grid-cols-3 gap-3 text-xs tabular-nums">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500">{language === 'am' ? 'የዕለቱ ገቢ' : 'Today Income'}</div>
+                  <div className="mt-1 font-mono font-bold text-emerald-700">
+                    {formatETB(financialTotals.todayIncome)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500">{language === 'am' ? 'የዕለቱ ወጪ' : 'Today Expense'}</div>
+                  <div className="mt-1 font-mono font-bold text-rose-700">
+                    {formatETB(financialTotals.todayExpense)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[#ECFDF5] border border-emerald-200 text-[#2E5A3D]">
+                  <div className="text-emerald-800 font-semibold">
+                    {language === 'am' ? 'የተጣራ ቀሪ' : 'Net Balance'}
+                  </div>
+                  <div className="mt-1 font-mono font-bold text-emerald-950">
+                    {formatETB(financialTotals.todayNet)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <input
+                  type="text"
+                  value={ownerPeriod}
+                  onChange={(e) => setOwnerPeriod(e.target.value)}
+                  placeholder="Period label"
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                />
+                <input
+                  type="text"
+                  value={ownerNotes}
+                  onChange={(e) => setOwnerNotes(e.target.value)}
+                  placeholder={language === 'am' ? 'ማስታወሻ (አማራጭ)' : 'Submission notes (optional)'}
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={() =>
+                    runLocked('sub-owner', () => {
+                      const r = submitFinanceToOwner({
+                        periodLabel: ownerPeriod,
+                        totalIncome: financialTotals.todayIncome,
+                        totalExpense: financialTotals.todayExpense,
+                        notes: ownerNotes,
+                      });
+                      setFeedback({
+                        ok: r.ok,
+                        text: r.ok
+                          ? language === 'am'
+                            ? 'የፋይናንስ ሪፖርት ለባለቤት ቀርቧል።'
+                            : 'Finance summary submitted to Owner.'
+                          : r.error ?? 'Error',
+                      });
+                      if (r.ok) setOwnerNotes('');
+                    })
+                  }
+                  className="w-full py-3 bg-[#D97706] hover:bg-amber-700 text-white text-sm font-bold rounded-xl cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  {language === 'am' ? 'ለባለቤት አስረክብ' : 'Submit Summary to Owner'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* TASK 3: PAYROLL MANAGEMENT & LOANS */}
+      {/* TASK 4: PAYROLL MANAGEMENT & LOANS */}
       {currentTask === 'payroll' && (
-        <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-3 no-print">
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 no-print">
             <div className="flex flex-wrap items-center gap-3 text-xs">
-              <input
-                type="month"
-                value={monthKey}
-                onChange={(e) => setMonthKey(e.target.value)}
-                className="px-3 py-2 border border-slate-300 rounded-lg font-medium"
-              />
-              <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={globalPensionEnabled}
-                  onChange={(e) => setGlobalPensionEnabled(e.target.checked)}
-                  className="rounded border-slate-300 text-slate-900 focus:ring-amber-500"
-                />
-                <span>{language === 'am' ? 'ጡረታ (7% / 11%)' : 'Pension (7% / 11%)'}</span>
-              </label>
+              {payrollSubView === 'sheet' ? (
+                <>
+                  <input
+                    type="month"
+                    value={monthKey}
+                    onChange={(e) => setMonthKey(e.target.value)}
+                    className="px-3 py-2 border border-slate-300 rounded-lg font-medium"
+                  />
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={globalPensionEnabled}
+                      onChange={(e) => setGlobalPensionEnabled(e.target.checked)}
+                      className="rounded border-slate-300 text-slate-900 focus:ring-amber-500"
+                    />
+                    <span>{language === 'am' ? 'ጡረታ (7% / 11%)' : 'Pension (7% / 11%)'}</span>
+                  </label>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setPayrollSubView('sheet')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-800 bg-white border border-slate-300 hover:bg-amber-50 rounded-lg cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{language === 'am' ? 'ወደ ደሞዝ ዝርዝር ተመለስ' : 'Back to Payroll Sheet'}</span>
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowStaffDirectory((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
-              >
-                {showStaffDirectory ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span>
-                  {language === 'am'
-                    ? `የሰራተኞች ዝርዝር (${db.employees.length})`
-                    : `Staff Directory (${db.employees.length})`}
-                </span>
-              </button>
+              {payrollSubView === 'sheet' && (
+                <button
+                  type="button"
+                  onClick={() => setPayrollSubView('directory')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-amber-50 rounded-lg cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5 text-[#D97706]" />
+                  <span>
+                    {language === 'am'
+                      ? `የሰራተኞች ዝርዝር (${db.employees.length})`
+                      : `Staff Directory (${db.employees.length})`}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowAddStaffModal(true)}
@@ -979,59 +1185,91 @@ export const FinanceModule: React.FC = () => {
                     : `Loans & Advances (${db.loans.filter((l) => l.status === 'Active').length})`}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={handleSubmitPayrollForOwner}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer transition-colors"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  {language === 'am'
-                    ? 'ደሞዙን ለባለቤት ፍቃድ ላክ'
-                    : 'Submit Payroll for Owner Approval'}
-                </span>
-              </button>
-              <TableExportBar
-                onExportCsv={() =>
-                  exportToCSV(
-                    `payroll-${monthKey}`,
-                    [
-                      'Code',
-                      'Staff',
-                      'Department',
-                      'Basic (ETB)',
-                      'Allowances (ETB)',
-                      'Overtime (ETB)',
-                      'Gross (ETB)',
-                      'Tax (ETB)',
-                      'Pension 7% (ETB)',
-                      'Loan Ded (ETB)',
-                      'Net Pay (ETB)',
-                    ],
-                    payrollPreviewLines.map((l) => [
-                      l.employeeCode,
-                      l.employeeName,
-                      l.department,
-                      l.basicSalary,
-                      l.allowances,
-                      l.overtimeBonus,
-                      l.grossSalary,
-                      l.incomeTax,
-                      l.employeePension,
-                      l.loanDeduction,
-                      l.netPay,
-                    ])
-                  )
-                }
-              />
+              {payrollSubView === 'sheet' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSubmitPayrollForOwner}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer transition-colors"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      {language === 'am'
+                        ? 'ደሞዙን ለባለቤት ፍቃድ ላክ'
+                        : 'Submit Payroll for Owner Approval'}
+                    </span>
+                  </button>
+                  <TableExportBar
+                    onExportCsv={() =>
+                      exportToCSV(
+                        `payroll-${monthKey}`,
+                        [
+                          'Code',
+                          'Staff',
+                          'Department',
+                          'Basic (ETB)',
+                          'Allowances (ETB)',
+                          'Overtime (ETB)',
+                          'Gross (ETB)',
+                          'Tax (ETB)',
+                          'Pension 7% (ETB)',
+                          'Loan Ded (ETB)',
+                          'Net Pay (ETB)',
+                        ],
+                        payrollPreviewLines.map((l) => [
+                          l.employeeCode,
+                          l.employeeName,
+                          l.department,
+                          l.basicSalary,
+                          l.allowances,
+                          l.overtimeBonus,
+                          l.grossSalary,
+                          l.incomeTax,
+                          l.employeePension,
+                          l.loanDeduction,
+                          l.netPay,
+                        ])
+                      )
+                    }
+                  />
+                  {db.payrollRuns.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportToCSV(
+                          `payroll-runs-${todayISO}`,
+                          ['Month', 'Processed Date', 'Staff', 'Net Pay (ETB)', 'Approval Status', 'Processed By'],
+                          db.payrollRuns.map((run) => [
+                            run.monthKey,
+                            run.processedDate,
+                            run.lines.length,
+                            run.totalNetPay,
+                            run.approvalStatus ?? 'Pending Owner Approval',
+                            run.processedBy,
+                          ])
+                        )
+                      }
+                      className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 hover:bg-amber-50 rounded-lg cursor-pointer"
+                    >
+                      {language === 'am'
+                        ? `የተላኩ ዙሮች CSV (${db.payrollRuns.length})`
+                        : `Runs CSV (${db.payrollRuns.length})`}
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
 
-          {/* Toggleable Staff Directory */}
-          {showStaffDirectory && (
+          {payrollSubView === 'directory' ? (
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 text-sm font-bold text-slate-900">
-                {language === 'am' ? 'የሰራተኞች ማውጫ' : 'Staff Directory'}
+              <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                <span className="text-sm font-bold text-slate-900">
+                  {language === 'am' ? 'የሰራተኞች ማውጫ' : 'Staff Directory'}
+                </span>
+                <span className="text-xs font-mono font-bold text-slate-500 tabular-nums">
+                  {db.employees.length} {language === 'am' ? 'ሰራተኞች' : 'staff'}
+                </span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
@@ -1096,188 +1334,149 @@ export const FinanceModule: React.FC = () => {
                 </table>
               </div>
             </div>
-          )}
-
-          {/* Ethiopian Payroll Calculation Sheet */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
-                    <th className="py-3 px-3">Staff</th>
-                    <th className="py-3 px-3 text-right">Basic</th>
-                    <th className="py-3 px-3 text-right">Allowances</th>
-                    <th className="py-3 px-3 text-right no-print">Overtime</th>
-                    <th className="py-3 px-3 text-right">Gross</th>
-                    <th className="py-3 px-3 text-right">Tax</th>
-                    <th className="py-3 px-3 text-right">Pension (7%)</th>
-                    <th className="py-3 px-3 text-right">Loan Ded.</th>
-                    <th className="py-3 px-3 text-right no-print">Penalty</th>
-                    <th className="py-3 px-3 text-right">Net Pay (ETB)</th>
-                    <th className="py-3 px-3 text-right no-print">Payslip</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {payrollPreviewLines.length === 0 ? (
-                    <tr>
-                      <td colSpan={11} className="py-10 text-center text-slate-500">
-                        {t.common.noData}
-                      </td>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+                      <th className="py-3 px-3">Staff</th>
+                      <th className="py-3 px-3 text-right">Basic</th>
+                      <th className="py-3 px-3 text-right">Allowances</th>
+                      <th className="py-3 px-3 text-right no-print">Overtime</th>
+                      <th className="py-3 px-3 text-right">Gross</th>
+                      <th className="py-3 px-3 text-right">Tax</th>
+                      <th className="py-3 px-3 text-right">Pension (7%)</th>
+                      <th className="py-3 px-3 text-right">Loan Ded.</th>
+                      <th className="py-3 px-3 text-right no-print">Penalty</th>
+                      <th className="py-3 px-3 text-right">Net Pay (ETB)</th>
+                      <th className="py-3 px-3 text-right no-print">Payslip</th>
                     </tr>
-                  ) : (
-                    payrollPreviewLines.map((line) => {
-                      const adj = adjustments[line.employeeId];
-                      return (
-                        <tr key={line.employeeId} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-3">
-                            <div className="font-semibold text-slate-900">{line.employeeName}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {line.employeeCode} · {line.department}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                            {line.basicSalary.toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                            {line.allowances.toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3 text-right no-print">
-                            <input
-                              type="number"
-                              min="0"
-                              step="50"
-                              value={adj?.overtimeBonus ?? 0}
-                              onChange={(e) =>
-                                updateAdjustment(
-                                  line.employeeId,
-                                  'overtimeBonus',
-                                  Number(e.target.value)
-                                )
-                              }
-                              className="w-20 px-2 py-1 text-right font-mono tabular-nums border border-slate-200 rounded bg-white"
-                            />
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium">
-                            {line.grossSalary.toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-rose-700">
-                            {line.incomeTax.toFixed(2)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                            {line.employeePension.toFixed(2)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-700">
-                            {line.loanDeduction > 0 ? `-${line.loanDeduction.toLocaleString()}` : '0'}
-                          </td>
-                          <td className="py-2.5 px-3 text-right no-print">
-                            <input
-                              type="number"
-                              min="0"
-                              step="50"
-                              value={adj?.penaltiesAbsences ?? 0}
-                              onChange={(e) =>
-                                updateAdjustment(
-                                  line.employeeId,
-                                  'penaltiesAbsences',
-                                  Number(e.target.value)
-                                )
-                              }
-                              className="w-20 px-2 py-1 text-right font-mono tabular-nums border border-slate-200 rounded bg-white"
-                            />
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-emerald-800">
-                            {formatETB(line.netPay)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right no-print">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSelectedPayslip({
-                                  line,
-                                  monthLabel: formatMonthLabel(monthKey, calendarMode, language),
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-800 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 cursor-pointer"
-                            >
-                              <FileText className="w-3 h-3 text-amber-700" />
-                              <span>Payslip</span>
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t-2 border-slate-300 bg-slate-50 font-bold text-xs">
-                    <td colSpan={4} className="py-3 px-3">
-                      TOTAL ({payrollPreviewLines.length} Staff)
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
-                      {formatETB(payrollTotals.gross)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-rose-700">
-                      {formatETB(payrollTotals.tax)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
-                      {formatETB(payrollTotals.empPension)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-amber-700">
-                      {formatETB(payrollTotals.loan)}
-                    </td>
-                    <td className="py-3 px-3 no-print" />
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-900">
-                      {formatETB(payrollTotals.netPay)}
-                    </td>
-                    <td className="py-3 px-3 no-print" />
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-
-          {/* Payroll Runs History & Owner Approval Status */}
-          {db.payrollRuns.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="px-5 py-3 bg-slate-50 text-sm font-bold text-slate-900">
-                {language === 'am' ? 'የተላኩ የደሞዝ ዝርዝሮች' : 'Submitted Payroll Runs'}
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {payrollPreviewLines.length === 0 ? (
+                      <tr>
+                        <td colSpan={11} className="py-10 text-center text-slate-500">
+                          {t.common.noData}
+                        </td>
+                      </tr>
+                    ) : (
+                      payrollPreviewLines.map((line) => {
+                        const adj = adjustments[line.employeeId];
+                        return (
+                          <tr key={line.employeeId} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold text-slate-900">{line.employeeName}</div>
+                              <div className="text-[11px] text-slate-500">
+                                {line.employeeCode} · {line.department}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              {line.basicSalary.toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              {line.allowances.toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3 text-right no-print">
+                              <input
+                                type="number"
+                                min="0"
+                                step="50"
+                                value={adj?.overtimeBonus ?? 0}
+                                onChange={(e) =>
+                                  updateAdjustment(
+                                    line.employeeId,
+                                    'overtimeBonus',
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="w-20 px-2 py-1 text-right font-mono tabular-nums border border-slate-200 rounded bg-white"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium">
+                              {line.grossSalary.toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-rose-700">
+                              {line.incomeTax.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              {line.employeePension.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-700">
+                              {line.loanDeduction > 0 ? `-${line.loanDeduction.toLocaleString()}` : '0'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right no-print">
+                              <input
+                                type="number"
+                                min="0"
+                                step="50"
+                                value={adj?.penaltiesAbsences ?? 0}
+                                onChange={(e) =>
+                                  updateAdjustment(
+                                    line.employeeId,
+                                    'penaltiesAbsences',
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="w-20 px-2 py-1 text-right font-mono tabular-nums border border-slate-200 rounded bg-white"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-emerald-800">
+                              {formatETB(line.netPay)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right no-print">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedPayslip({
+                                    line,
+                                    monthLabel: formatMonthLabel(monthKey, calendarMode, language),
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-800 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 cursor-pointer"
+                              >
+                                <FileText className="w-3 h-3 text-amber-700" />
+                                <span>Payslip</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-slate-300 bg-slate-50 font-bold text-xs">
+                      <td colSpan={4} className="py-3 px-3">
+                        TOTAL ({payrollPreviewLines.length} Staff)
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        {formatETB(payrollTotals.gross)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-rose-700">
+                        {formatETB(payrollTotals.tax)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        {formatETB(payrollTotals.empPension)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-amber-700">
+                        {formatETB(payrollTotals.loan)}
+                      </td>
+                      <td className="py-3 px-3 no-print" />
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-900">
+                        {formatETB(payrollTotals.netPay)}
+                      </td>
+                      <td className="py-3 px-3 no-print" />
+                    </tr>
+                  </tfoot>
+                </table>
               </div>
-              {db.payrollRuns.map((run) => (
-                <div
-                  key={run.id}
-                  className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs tabular-nums"
-                >
-                  <div>
-                    <div className="font-bold text-slate-950">
-                      {formatMonthLabel(run.monthKey, calendarMode, language)} · {run.lines.length}{' '}
-                      Staff
-                    </div>
-                    <div className="text-slate-500">
-                      {formatDisplayDate(run.processedDate, calendarMode, language)} · By{' '}
-                      {run.processedBy}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <span className="font-mono font-bold text-slate-900">
-                      Net: {formatETB(run.totalNetPay)}
-                    </span>
-                    <span
-                      className={`font-bold ${
-                        run.approvalStatus === 'Approved' ? 'text-emerald-700' : 'text-amber-700'
-                      }`}
-                    >
-                      {run.approvalStatus ?? 'Pending Owner Approval'}
-                    </span>
-                  </div>
-                </div>
-              ))}
             </div>
           )}
         </div>
       )}
 
-      {/* TASK 1 PART B: TRANSACTIONS (INCOME & EXPENSE RECORDING) */}
-      {currentTask === 'journal' && (
+      {/* TASK 1: TRANSACTIONS (INCOME & EXPENSE RECORDING) */}
+      {currentTask === 'transactions' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 no-print">
             <div className="text-sm font-bold text-slate-950">
@@ -1393,25 +1592,31 @@ export const FinanceModule: React.FC = () => {
                             <>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const res = updateTransactionStatus(tx.id, 'Approved');
-                                  if (!res.ok) {
-                                    setFeedback({ ok: false, text: res.error ?? 'Date is locked.' });
-                                  }
-                                }}
-                                className="p-1 text-emerald-700 bg-emerald-50 border border-emerald-200 rounded cursor-pointer"
+                                disabled={busyKey !== null}
+                                onClick={() =>
+                                  runLocked(`tx-app-${tx.id}`, () => {
+                                    const res = updateTransactionStatus(tx.id, 'Approved');
+                                    if (!res.ok) {
+                                      setFeedback({ ok: false, text: res.error ?? 'Date is locked.' });
+                                    }
+                                  })
+                                }
+                                className="p-1 text-emerald-700 bg-emerald-50 border border-emerald-200 rounded cursor-pointer disabled:opacity-50"
                               >
                                 <Check className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const res = updateTransactionStatus(tx.id, 'Rejected');
-                                  if (!res.ok) {
-                                    setFeedback({ ok: false, text: res.error ?? 'Date is locked.' });
-                                  }
-                                }}
-                                className="p-1 text-rose-700 bg-rose-50 border border-rose-200 rounded cursor-pointer"
+                                disabled={busyKey !== null}
+                                onClick={() =>
+                                  runLocked(`tx-rej-${tx.id}`, () => {
+                                    const res = updateTransactionStatus(tx.id, 'Rejected');
+                                    if (!res.ok) {
+                                      setFeedback({ ok: false, text: res.error ?? 'Date is locked.' });
+                                    }
+                                  })
+                                }
+                                className="p-1 text-rose-700 bg-rose-50 border border-rose-200 rounded cursor-pointer disabled:opacity-50"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -1420,13 +1625,16 @@ export const FinanceModule: React.FC = () => {
                           {permissions.canDeleteFinancial && (
                             <button
                               type="button"
-                              onClick={() => {
-                                const res = deleteTransaction(tx.id);
-                                if (!res.ok) {
-                                  setFeedback({ ok: false, text: res.error ?? 'Date is locked.' });
-                                }
-                              }}
-                              className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                              disabled={busyKey !== null}
+                              onClick={() =>
+                                runLocked(`tx-del-${tx.id}`, () => {
+                                  const res = deleteTransaction(tx.id);
+                                  if (!res.ok) {
+                                    setFeedback({ ok: false, text: res.error ?? 'Date is locked.' });
+                                  }
+                                })
+                              }
+                              className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer disabled:opacity-50"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1558,8 +1766,9 @@ export const FinanceModule: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={busyKey !== null}
                 onClick={handleConfirmDeleteEmployee}
-                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-50"
               >
                 {t.common.delete}
               </button>
@@ -1681,7 +1890,8 @@ export const FinanceModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer"
+                  disabled={busyKey !== null}
+                  className="px-4 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer disabled:opacity-50"
                 >
                   {t.common.save}
                 </button>
@@ -1759,7 +1969,7 @@ export const FinanceModule: React.FC = () => {
               )}
               <button
                 type="submit"
-                disabled={db.employees.length === 0}
+                disabled={db.employees.length === 0 || busyKey !== null}
                 className="sm:col-span-2 py-2.5 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer disabled:opacity-50"
               >
                 {language === 'am' ? 'ብድር / አድቫንስ መዝግብ' : 'Issue Loan / Advance'}
@@ -1784,8 +1994,9 @@ export const FinanceModule: React.FC = () => {
                   {l.status === 'Active' && (
                     <button
                       type="button"
-                      onClick={() => recordLoanRepayment(l.id, l.monthlyInstallment)}
-                      className="px-3 py-1.5 bg-amber-50 border border-amber-200 text-slate-900 font-semibold rounded-lg cursor-pointer"
+                      disabled={busyKey !== null}
+                      onClick={() => runLocked(`repay-${l.id}`, () => recordLoanRepayment(l.id, l.monthlyInstallment))}
+                      className="px-3 py-1.5 bg-amber-50 border border-amber-200 text-slate-900 font-semibold rounded-lg cursor-pointer disabled:opacity-50"
                     >
                       Record Installment
                     </button>
@@ -1875,11 +2086,23 @@ export const FinanceModule: React.FC = () => {
 
               <input
                 type="text"
+                required={isDigitalBankMethod(txMethod)}
                 value={txRef}
                 onChange={(e) => setTxRef(e.target.value)}
-                placeholder="Reference / Receipt #"
-                className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                placeholder={
+                  isDigitalBankMethod(txMethod)
+                    ? `${txMethod} Reference ID (Required)`
+                    : 'Reference / Receipt #'
+                }
+                className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-mono"
               />
+              {txDupCheck.duplicate && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-semibold">
+                  {language === 'am'
+                    ? `ተደጋጋሚ የባንክ / ቴሌብር ማጣቀሻ ቁጥር (${txDupCheck.existingSource ?? ''}) — ማስገባት አይቻልም`
+                    : `Duplicate Bank / Telebirr reference already used (${txDupCheck.existingSource ?? ''}) — blocked.`}
+                </div>
+              )}
               <input
                 type="text"
                 value={txDesc}
@@ -1898,7 +2121,8 @@ export const FinanceModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
+                  disabled={busyKey !== null || txDupCheck.duplicate}
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer disabled:opacity-50"
                 >
                   {t.common.save}
                 </button>

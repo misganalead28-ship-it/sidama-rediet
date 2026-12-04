@@ -30,11 +30,13 @@ import {
   FinancialTransaction,
   HotelDatabase,
   InventoryItem,
+  JebenaBatchEntry,
   KitchenBonoOrder,
   MenuItem,
   PayrollRun,
   PosBill,
   PosOrder,
+  RolePermissionConfig,
   StaffLoan,
   StockMovement,
   StockRequisition,
@@ -138,6 +140,52 @@ export function toSystemUserPayload(u: SystemUser, ownerUid: string, isCreate = 
     role: u.role,
     ...(u.pinCode !== undefined ? { pinCode: clip(u.pinCode, LIMITS.PIN, '') } : {}),
     active: Boolean(u.active),
+    ...(Array.isArray(u.customModules) ? { customModules: u.customModules.slice(0, 10) } : {}),
+    ...(u.customPermissions ? { customPermissions: u.customPermissions } : {}),
+    ...(isCreate ? { createdAt: serverTimestamp() } : {}),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export function toRolePermissionPayload(
+  rp: RolePermissionConfig,
+  ownerUid: string,
+  includeVerifier = false
+) {
+  return stripUndefined({
+    id: sanitizeId(rp.role),
+    ownerUid: sanitizeId(ownerUid),
+    role: rp.role,
+    label: clip(rp.label, LIMITS.NAME, rp.role),
+    amharicLabel: clip(rp.amharicLabel, LIMITS.NAME, rp.label),
+    active: Boolean(rp.active),
+    modules: Array.isArray(rp.modules) ? rp.modules.slice(0, 10) : [],
+    capabilities: rp.capabilities ?? {},
+    ...(includeVerifier && rp.passwordHash ? { passwordHash: rp.passwordHash } : {}),
+    passwordCustomized: Boolean(rp.passwordCustomized),
+    ...(rp.updatedBy ? { updatedBy: clip(rp.updatedBy, LIMITS.NAME) } : {}),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export function toJebenaBatchPayload(
+  batch: JebenaBatchEntry,
+  ownerUid: string,
+  isCreate = true
+) {
+  return stripUndefined({
+    id: sanitizeId(batch.id),
+    ownerUid: sanitizeId(ownerUid),
+    date: clip(batch.date, LIMITS.DATE, new Date().toISOString().slice(0, 10)),
+    batchCount: Math.max(1, Math.floor(Number(batch.batchCount) || 1)),
+    ...(typeof batch.cupsEstimated === 'number'
+      ? { cupsEstimated: Math.max(0, Math.floor(batch.cupsEstimated)) }
+      : {}),
+    ...(typeof batch.coffeeKgUsed === 'number'
+      ? { coffeeKgUsed: Math.max(0, Number(batch.coffeeKgUsed)) }
+      : {}),
+    ...(batch.notes ? { notes: clip(batch.notes, LIMITS.NOTES) } : {}),
+    recordedBy: clip(batch.recordedBy, LIMITS.NAME, 'Jebena Staff'),
     ...(isCreate ? { createdAt: serverTimestamp() } : {}),
     updatedAt: serverTimestamp(),
   });
@@ -260,6 +308,7 @@ export function toMenuItemPayload(item: MenuItem, ownerUid: string) {
     station: item.station === 'bar' ? 'bar' : item.station === 'jebena_buna' ? 'jebena_buna' : 'kitchen',
     price: Math.max(0.01, Number(item.price) || 1),
     available: Boolean(item.available),
+    ...(item.unavailableDate ? { unavailableDate: clip(item.unavailableDate, LIMITS.DATE) } : {}),
     recipe: (item.recipe ?? []).slice(0, LIMITS.RECIPE).map((r) => ({
       inventoryItemId: sanitizeId(r.inventoryItemId),
       quantityPerUnit: Math.max(0.001, Number(r.quantityPerUnit) || 0.001),
@@ -545,6 +594,15 @@ export function toBonoHandoverPayload(entry: BonoHandoverEntry, ownerUid: string
     exceptionType: entry.exceptionType,
     notes: entry.notes ? clip(entry.notes, LIMITS.NOTES) : undefined,
     transactionId: entry.transactionId ? sanitizeId(entry.transactionId) : undefined,
+    ...(typeof entry.carryover === 'boolean' ? { carryover: entry.carryover } : {}),
+    ...(typeof entry.carryoverAccepted === 'boolean'
+      ? { carryoverAccepted: entry.carryoverAccepted }
+      : {}),
+    ...(typeof entry.highValueAlert === 'boolean'
+      ? { highValueAlert: entry.highValueAlert }
+      : {}),
+    ...(entry.openedBy ? { openedBy: clip(entry.openedBy, LIMITS.NAME) } : {}),
+    ...(entry.openedAt ? { openedAt: clip(entry.openedAt, 40) } : {}),
     createdBy: clip(entry.createdBy, LIMITS.NAME, 'Staff'),
     acceptedBy: entry.acceptedBy ? clip(entry.acceptedBy, LIMITS.NAME) : undefined,
     acceptedAt: entry.acceptedAt,
@@ -569,6 +627,11 @@ export function toCashierHandoverPayload(h: CashierHandover, ownerUid: string, i
       : {}),
     cashierName: clip(h.cashierName, LIMITS.NAME, 'Cashier'),
     ...(h.notes ? { notes: clip(h.notes, LIMITS.NOTES) } : {}),
+    ...(typeof h.openBonoCount === 'number'
+      ? { openBonoCount: Math.max(0, Math.floor(h.openBonoCount)) }
+      : {}),
+    ...(h.overrideReason ? { overrideReason: clip(h.overrideReason, LIMITS.NOTES) } : {}),
+    ...(h.overrideBy ? { overrideBy: clip(h.overrideBy, LIMITS.NAME) } : {}),
     status: h.status,
     ...(h.receivedBy ? { receivedBy: clip(h.receivedBy, LIMITS.NAME) } : {}),
     ...(h.receivedDate ? { receivedDate: clip(h.receivedDate, LIMITS.DATE) } : {}),
@@ -777,14 +840,12 @@ export async function wipeTestDataFromFirestore(
 
   if (scope === 'pos_orders_bills') {
     deletedDocs = await deleteCollectionDocs(
-      ['pos_orders', 'pos_bills', 'dining_tables', 'bar_sales', 'kitchen_bonos'],
+      ['pos_orders', 'pos_bills', 'dining_tables', 'bar_sales', 'kitchen_bonos', 'jebena_batches'],
       workspaceOwnerUid
     );
   } else if (scope === 'transactions') {
     deletedDocs = await deleteCollectionDocs(
-      ['transactions',         'cashier_handovers',
-        'bono_handover_entries',
-        'finance_submissions', 'day_locks'],
+      ['transactions', 'cashier_handovers', 'bono_handover_entries', 'finance_submissions', 'day_locks'],
       workspaceOwnerUid
     );
   } else if (scope === 'audit_logs') {
@@ -830,6 +891,7 @@ export async function wipeTestDataFromFirestore(
         'dining_tables',
         'bar_sales',
         'kitchen_bonos',
+        'jebena_batches',
         'store_purchases',
         'store_reconciliations',
         'bottle_returns',
@@ -1363,19 +1425,33 @@ export async function syncPublicMenuCatalog(
   menuItems: MenuItem[],
   ownerUid: string
 ): Promise<void> {
+  const todayISO = new Date().toISOString().slice(0, 10);
   const sanitizedItems = menuItems
     .filter((item) => !isExcludedMenuItem(item.name, item.amharicName, item.category))
     .slice(0, 200)
-    .map((item) => ({
-      id: sanitizeId(item.id),
-      code: clip(item.code, LIMITS.SKU, 'MNU'),
-      name: clip(item.name, LIMITS.ITEM_NAME, 'Menu Item'),
-      amharicName: clip(item.amharicName, LIMITS.ITEM_NAME, item.name),
-      category: clip(item.category, 80, 'Non-Fasting & Meat Dishes'),
-      station: item.station === 'bar' ? 'bar' : item.station === 'jebena_buna' ? 'jebena_buna' : 'kitchen',
-      price: Math.max(0.01, Number(item.price) || 1),
-      available: Boolean(item.available),
-    }));
+    .map((item) => {
+      const unavailableToday =
+        !Boolean(item.available) || item.unavailableDate === todayISO;
+      return stripUndefined({
+        id: sanitizeId(item.id),
+        code: clip(item.code, LIMITS.SKU, 'MNU'),
+        name: clip(item.name, LIMITS.ITEM_NAME, 'Menu Item'),
+        amharicName: clip(item.amharicName, LIMITS.ITEM_NAME, item.name),
+        category: clip(item.category, 80, 'Non-Fasting & Meat Dishes'),
+        station:
+          item.station === 'bar'
+            ? 'bar'
+            : item.station === 'jebena_buna'
+            ? 'jebena_buna'
+            : 'kitchen',
+        price: Math.max(0.01, Number(item.price) || 1),
+        available: !unavailableToday,
+        unavailableToday,
+        ...(item.unavailableDate
+          ? { unavailableDate: clip(item.unavailableDate, LIMITS.DATE) }
+          : {}),
+      });
+    });
 
   await setDoc(doc(db, 'public_menu', 'catalog'), {
     id: 'catalog',

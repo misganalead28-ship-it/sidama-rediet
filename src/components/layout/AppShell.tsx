@@ -18,6 +18,7 @@ import {
 import { useHotel } from '../../context/HotelContext';
 import { AppModule } from '../../types/hotel';
 import { formatDisplayDate, getTodayISO } from '../../utils/ethiopianCalendar';
+import { WorkspaceLiveBalanceStrip } from '../common/WorkspaceLiveBalanceStrip';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -289,10 +290,10 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                     key={item.id}
                     type="button"
                     onClick={() => setActiveModule(item.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                       isActive
-                        ? 'bg-[#4D7C5B] text-white shadow-xs'
-                        : 'bg-[#F8FAFC] text-slate-700 border border-slate-200 hover:bg-emerald-50/70 hover:text-[#2E5A3D]'
+                        ? 'bg-[#4D7C5B] text-white border-[#4D7C5B] ring-2 ring-emerald-200/80 shadow-xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50/70 hover:border-emerald-200 hover:text-[#2E5A3D]'
                     }`}
                   >
                     <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-[#4D7C5B]'}`} />
@@ -318,11 +319,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                     type="button"
                     role="tab"
                     aria-selected={selected}
-                    onClick={() => setActiveTaskId(task.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-all cursor-pointer ${
+                    onClick={() => setActiveTaskId(selected ? '__summary__' : task.id)}
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg border whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                       selected
-                        ? 'bg-[#D97706] text-white border-[#D97706] shadow-xs'
-                        : 'bg-[#F8FAFC] text-slate-700 border-slate-200 hover:bg-amber-50 hover:border-amber-200 hover:text-amber-950'
+                        ? 'bg-[#D97706] text-white border-[#D97706] ring-2 ring-amber-200/90 shadow-xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50/80 hover:border-amber-200 hover:text-amber-950'
                     }`}
                   >
                     <span>{task.label}</span>
@@ -330,7 +331,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                       <span
                         className={`px-1.5 py-0.5 text-[11px] font-bold rounded tabular-nums ${
                           selected
-                            ? 'bg-white/20 text-white'
+                            ? 'bg-white/25 text-white'
                             : 'bg-amber-100 text-amber-900'
                         }`}
                       >
@@ -372,6 +373,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
 
       {/* Main Content Container */}
       <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto print-container">
+        <WorkspaceLiveBalanceStrip />
         {children}
       </main>
 

@@ -66,10 +66,10 @@
       "phone": "+251 918 440 219",
       "role": "barman",
       "active": true,
-      "passwordHash": "scrypt:ed2e49d42244698b037fe746efaffc9e:63e5da0f6cbbf75e7ffd3b62eb84089958536d371258c64919662d42750d63f2e6b9e5a3c463dc0b97f0ad83a1cbc9ea32b1153e8b92b522f6327967ca7bca27",
+      "passwordHash": "scrypt:5e568bf8ead1d0712d3d7b299317e308:f8383e4dee6499f92f7ea77fbb7614384c9da3a019501d5dce5b1470eda8b66f66fa07564374685144fb2bddb4d105e8f89e383f3db1446200213b0fe7de19a1",
       "pinHash": "scrypt:d9bcc32273704ef7aa010b9ee7a2fa32:ae8050c8bb1a3dd649a78d608ff6b087a0dded7679fd4c17247cfb5ad8dade9d7b708dd2703ea5bc09d3a570435a12dc40aea502af3d861467b8fa23cf30a07a",
       "createdAt": "2026-12-02T08:25:31.416Z",
-      "updatedAt": "2026-12-02T08:25:31.416Z"
+      "updatedAt": "2026-12-04T09:23:46.491Z"
     },
     {
       "id": "usr-kitchen",

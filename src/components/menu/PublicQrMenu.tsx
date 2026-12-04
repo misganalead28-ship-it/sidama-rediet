@@ -18,8 +18,10 @@ import { createSeedDatabase } from '../../data/seedData';
 import { db as firestoreDb } from '../../firebase';
 import { Language, MenuCategory, MenuItem } from '../../types/hotel';
 import { isExcludedMenuItem, normalizeMenuCategory } from '../../utils/catalogLoader';
-import { formatETB } from '../../utils/ethiopianCalendar';
+import { formatETB, getTodayISO } from '../../utils/ethiopianCalendar';
 import { triggerA4Print } from '../../utils/exportUtils';
+
+type PublicMenuItem = MenuItem & { unavailableToday?: boolean };
 
 const BRAND_LOGO_URL =
   '/assets/aistudio/Sidama_Rediet_Hotel_Logo_dc875741.png';
@@ -65,11 +67,11 @@ const CATEGORY_LABELS: Record<MenuCategory, { en: string; am: string }> = {
   },
 };
 
-function sanitizePublicItems(rawItems: unknown[]): MenuItem[] {
-  const mapped: MenuItem[] = [];
+function sanitizePublicItems(rawItems: unknown[]): PublicMenuItem[] {
+  const mapped: PublicMenuItem[] = [];
   for (const entry of rawItems) {
     if (!entry || typeof entry !== 'object') continue;
-    const m = entry as Partial<MenuItem>;
+    const m = entry as Partial<PublicMenuItem>;
     const name = String(m.name ?? '').trim();
     const amharicName = String(m.amharicName ?? name).trim();
     const rawCat = String(m.category ?? '');
@@ -87,6 +89,8 @@ function sanitizePublicItems(rawItems: unknown[]): MenuItem[] {
       station,
       price: Math.max(0, Number(m.price ?? 0)),
       available: m.available !== false,
+      unavailableDate: typeof m.unavailableDate === 'string' ? m.unavailableDate : undefined,
+      unavailableToday: Boolean(m.unavailableToday),
       recipe: Array.isArray(m.recipe) ? m.recipe : [],
     });
   }
@@ -103,12 +107,13 @@ export const PublicQrMenu: React.FC<PublicQrMenuProps> = ({
   onBackToApp,
 }) => {
   const [language, setLanguage] = useState<Language>(initialLanguage);
-  const [items, setItems] = useState<MenuItem[]>(() =>
+  const [items, setItems] = useState<PublicMenuItem[]>(() =>
     sanitizePublicItems(createSeedDatabase().menuItems)
   );
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | MenuCategory>('ALL');
   const [search, setSearch] = useState('');
+  const todayISO = getTodayISO();
 
   useEffect(() => {
     let cancelled = false;
@@ -335,40 +340,48 @@ export const PublicQrMenu: React.FC<PublicQrMenuProps> = ({
                   </div>
 
                   <div className="divide-y divide-slate-100">
-                    {entries.map((item) => (
-                      <div
-                        key={item.id}
-                        className={`px-5 py-3.5 flex items-center justify-between gap-4 ${
-                          item.available ? 'hover:bg-amber-50/30' : 'opacity-60 bg-slate-50/70'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-slate-900 truncate">
-                            {language === 'am'
-                              ? item.amharicName || item.name
-                              : item.name}
+                    {entries.map((item) => {
+                      const isUnavailableToday =
+                        !item.available ||
+                        item.unavailableDate === todayISO ||
+                        Boolean(item.unavailableToday);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`px-5 py-3.5 flex items-center justify-between gap-4 ${
+                            !isUnavailableToday ? 'hover:bg-amber-50/30' : 'opacity-60 bg-slate-50/70'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900 truncate">
+                              {language === 'am'
+                                ? item.amharicName || item.name
+                                : item.name}
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                              {item.code}
+                              {language === 'en' && item.amharicName && item.amharicName !== item.name
+                                ? ` · ${item.amharicName}`
+                                : language === 'am' && item.name && item.name !== item.amharicName
+                                ? ` · ${item.name}`
+                                : ''}
+                              {isUnavailableToday && (
+                                <span className="ml-1.5 inline-flex items-center px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold text-[11px]">
+                                  {language === 'am' ? 'ለዛሬ አልቋል' : 'Unavailable Today'}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                            {item.code}
-                            {language === 'en' && item.amharicName && item.amharicName !== item.name
-                              ? ` · ${item.amharicName}`
-                              : language === 'am' && item.name && item.name !== item.amharicName
-                              ? ` · ${item.name}`
-                              : ''}
-                            {!item.available
-                              ? ` · ${language === 'am' ? 'አልቋል' : 'Out of Stock'}`
-                              : ''}
-                          </div>
-                        </div>
 
-                        <div className="text-right shrink-0 font-mono tabular-nums">
-                          <div className="text-base font-bold text-slate-900">
-                            {formatETB(item.price, false)}
+                          <div className="text-right shrink-0 font-mono tabular-nums">
+                            <div className="text-base font-bold text-slate-900">
+                              {formatETB(item.price, false)}
+                            </div>
+                            <div className="text-[11px] font-semibold text-amber-700">ETB</div>
                           </div>
-                          <div className="text-[11px] font-semibold text-amber-700">ETB</div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </section>
               );

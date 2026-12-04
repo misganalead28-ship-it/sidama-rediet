@@ -151,7 +151,7 @@ service cloud.firestore {
 
     function isValidSystemUser(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'name', 'amharicName', 'email', 'phone', 'role', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'username', 'name', 'amharicName', 'email', 'phone', 'role', 'pinCode', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'username', 'name', 'amharicName', 'email', 'phone', 'role', 'pinCode', 'active', 'customModules', 'customPermissions', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerUid)
         && isOptString(data, 'username', 60)
@@ -162,6 +162,8 @@ service cloud.firestore {
         && isValidRole(data.role)
         && isOptString(data, 'pinCode', 20)
         && data.active is bool
+        && (!('customModules' in data) || (data.customModules is list && data.customModules.size() <= 10 && (data.customModules.size() == 0 || data.customModules[0] is string)))
+        && (!('customPermissions' in data) || data.customPermissions is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -359,7 +361,7 @@ service cloud.firestore {
 
     function isValidMenuItem(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'code', 'name', 'amharicName', 'category', 'station', 'price', 'available', 'recipe', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'code', 'name', 'amharicName', 'category', 'station', 'price', 'available', 'recipe', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'code', 'name', 'amharicName', 'category', 'station', 'price', 'available', 'unavailableDate', 'recipe', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerUid)
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
@@ -369,6 +371,7 @@ service cloud.firestore {
         && data.station in ['kitchen', 'bar', 'jebena_buna']
         && data.price is number && data.price > 0
         && data.available is bool
+        && isOptString(data, 'unavailableDate', 20)
         && data.recipe is list && data.recipe.size() <= 30 && (data.recipe.size() == 0 || data.recipe[0] is map)
         && data.updatedAt is timestamp;
     }
@@ -527,13 +530,13 @@ service cloud.firestore {
       return isAdmin() || (hasActiveGrant() && (
         (data.eventType == 'allocation' && grantedRole() in ['owner', 'manager'])
         || (data.eventType in ['waiter_issue', 'replenish_cash', 'replenish_transfer_credit', 'shift_rollover', 'settlement'] && grantedRole() in ['cashier', 'owner', 'manager'])
-        || (data.eventType in ['dropbox_count', 'bono_exception'] && grantedRole() in ['owner', 'manager', 'audit', 'cashier'])
+        || (data.eventType in ['dropbox_count', 'bono_exception'] && grantedRole() in ['owner', 'manager', 'audit', 'cashier', 'itadmin'])
       ));
     }
 
     function isValidBonoHandoverEntry(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'date', 'eventType', 'status', 'cashierId', 'cashierName', 'bonoQuantity', 'bonoValue', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'date', 'eventType', 'status', 'cashierId', 'cashierName', 'cashierEmail', 'waiterId', 'waiterName', 'targetWaiterId', 'targetWaiterName', 'bonoQuantity', 'bonoValue', 'denominations', 'startingCash', 'returnedUnusedQuantity', 'usedBonos', 'expectedCash', 'collectedCash', 'variance', 'varianceReason', 'paymentMethod', 'creditParty', 'voucherRef', 'station', 'exceptionType', 'notes', 'transactionId', 'createdBy', 'acceptedBy', 'acceptedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'date', 'eventType', 'status', 'cashierId', 'cashierName', 'cashierEmail', 'waiterId', 'waiterName', 'targetWaiterId', 'targetWaiterName', 'bonoQuantity', 'bonoValue', 'denominations', 'startingCash', 'returnedUnusedQuantity', 'usedBonos', 'expectedCash', 'collectedCash', 'variance', 'varianceReason', 'paymentMethod', 'creditParty', 'voucherRef', 'station', 'exceptionType', 'notes', 'transactionId', 'carryover', 'carryoverAccepted', 'highValueAlert', 'openedBy', 'openedAt', 'createdBy', 'acceptedBy', 'acceptedAt', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerUid)
         && data.date is string && data.date.size() >= 1 && data.date.size() <= 20
@@ -563,6 +566,11 @@ service cloud.firestore {
         && (!('exceptionType' in data) || data.exceptionType in ['Customer Walk-Out', 'Excess Cash/Bono', 'Improper Bono Handling', 'Order/Void Error'])
         && isOptString(data, 'notes', 400)
         && isOptString(data, 'transactionId', 128)
+        && isOptBool(data, 'carryover')
+        && isOptBool(data, 'carryoverAccepted')
+        && isOptBool(data, 'highValueAlert')
+        && isOptString(data, 'openedBy', 120)
+        && isOptString(data, 'openedAt', 40)
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 120
         && isOptString(data, 'acceptedBy', 120)
         && isOptString(data, 'acceptedAt', 40)
@@ -572,7 +580,7 @@ service cloud.firestore {
 
     function isValidCashierHandover(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'date', 'totalIncome', 'totalExpense', 'netHandoverAmount', 'cashierName', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'date', 'totalIncome', 'totalExpense', 'netHandoverAmount', 'creditTotal', 'cashDigitalTotal', 'cashierName', 'notes', 'status', 'receivedBy', 'receivedDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'date', 'totalIncome', 'totalExpense', 'netHandoverAmount', 'creditTotal', 'cashDigitalTotal', 'cashierName', 'notes', 'openBonoCount', 'overrideReason', 'overrideBy', 'status', 'receivedBy', 'receivedDate', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerUid)
         && data.date is string && data.date.size() >= 1 && data.date.size() <= 20
@@ -583,6 +591,9 @@ service cloud.firestore {
         && (!('cashDigitalTotal' in data) || data.cashDigitalTotal is number)
         && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
         && isOptString(data, 'notes', 400)
+        && isOptNumber(data, 'openBonoCount')
+        && isOptString(data, 'overrideReason', 400)
+        && isOptString(data, 'overrideBy', 120)
         && data.status in ['Submitted to Finance', 'Received by Finance']
         && isOptString(data, 'receivedBy', 120)
         && isOptString(data, 'receivedDate', 20)
@@ -648,6 +659,39 @@ service cloud.firestore {
         && isOptString(data, 'unlockedBy', 120)
         && isOptString(data, 'unlockedAt', 40)
         && isOptString(data, 'unlockReason', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRolePermissionConfig(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'role', 'label', 'amharicLabel', 'active', 'modules', 'capabilities', 'passwordCustomized', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'role', 'label', 'amharicLabel', 'active', 'modules', 'capabilities', 'passwordHash', 'passwordCustomized', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidRole(data.role)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.amharicLabel is string && data.amharicLabel.size() <= 120
+        && data.active is bool
+        && data.modules is list && data.modules.size() <= 10 && (data.modules.size() == 0 || data.modules[0] is string)
+        && data.capabilities is map
+        && isOptString(data, 'passwordHash', 256)
+        && data.passwordCustomized is bool
+        && isOptString(data, 'updatedBy', 120)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJebenaBatchEntry(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'date', 'batchCount', 'recordedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'date', 'batchCount', 'cupsEstimated', 'coffeeKgUsed', 'notes', 'recordedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 20
+        && data.batchCount is number && data.batchCount >= 1
+        && isOptNumber(data, 'cupsEstimated')
+        && isOptNumber(data, 'coffeeKgUsed')
+        && isOptString(data, 'notes', 400)
+        && data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 120
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -761,7 +805,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isRecordOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'updatedAt']))
+          (isRecordOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'name', 'amharicName', 'email', 'phone', 'role', 'pinCode', 'active', 'customModules', 'customPermissions', 'updatedAt']))
         );
       allow delete: if isValidId(systemUserId) && (isAdmin() || isRecordOwner());
     }
@@ -1068,13 +1112,21 @@ service cloud.firestore {
     match /public_menu/{docId} {
       allow get: if isValidId(docId) && docId == 'catalog' && resource.data.isPublic == true;
       allow list: if false;
-      allow create, update: if isVerifiedEmail()
+      allow create: if isVerifiedEmail()
         && isValidId(docId)
         && docId == 'catalog'
         && isValidPublicMenuCatalog(incoming())
         && canAccessOwnerUid(incoming().ownerUid)
         && incoming().updatedAt == request.time
-        && (isAdmin() || (hasActiveGrant() && grantedRole() in ['owner', 'itadmin', 'manager', 'cashier']));
+        && (isAdmin() || (hasActiveGrant() && grantedRole() in ['owner', 'itadmin', 'manager', 'cashier', 'barman', 'kitchen', 'audit']) || incoming().ownerUid == request.auth.uid);
+      allow update: if isVerifiedEmail()
+        && isValidId(docId)
+        && docId == 'catalog'
+        && isValidPublicMenuCatalog(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && canAccessOwnerUid(existing().ownerUid)
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (hasActiveGrant() && grantedRole() in ['owner', 'itadmin', 'manager', 'cashier', 'barman', 'kitchen', 'audit']) || existing().ownerUid == request.auth.uid);
       allow delete: if isValidId(docId) && isAdmin();
     }
 
@@ -1211,13 +1263,23 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && existing().eventType == 'allocation'
-        && existing().status == 'Pending Cashier Acceptance'
-        && incoming().status == 'Accepted'
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBy', 'acceptedAt', 'updatedAt'])
-        && (isAdmin() || (hasActiveGrant() && grantedRole() == 'cashier'
-          && 'cashierEmail' in existing()
-          && existing().cashierEmail.lower() == authEmailLower()));
+        && (
+          (
+            existing().eventType == 'allocation'
+            && existing().status == 'Pending Cashier Acceptance'
+            && incoming().status == 'Accepted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBy', 'acceptedAt', 'updatedAt'])
+            && (isAdmin() || (hasActiveGrant() && grantedRole() == 'cashier'
+              && 'cashierEmail' in existing()
+              && existing().cashierEmail.lower() == authEmailLower()))
+          ) ||
+          (
+            existing().eventType == 'shift_rollover'
+            && incoming().carryoverAccepted == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['carryoverAccepted', 'acceptedBy', 'acceptedAt', 'updatedAt'])
+            && (isAdmin() || isRecordOwner())
+          )
+        );
       allow delete: if isValidId(entryId) && isAdmin();
     }
 
@@ -1331,6 +1393,48 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(lockId) && (isAdmin() || isRecordOwner());
+    }
+
+    match /role_permissions/{roleId} {
+      allow get: if isVerifiedEmail() && isValidId(roleId) && (isAdmin() || isRecordOwner());
+      allow list: if isBootstrappedAdmin() || (isVerifiedEmail() && canAccessOwnerUid(existing().ownerUid));
+      allow create: if isVerifiedEmail()
+        && isValidId(roleId)
+        && isValidRolePermissionConfig(incoming())
+        && incoming().id == roleId
+        && canAccessOwnerUid(incoming().ownerUid)
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time)
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (hasActiveGrant() && grantedRole() in ['owner', 'manager', 'audit', 'itadmin']) || incoming().ownerUid == request.auth.uid);
+      allow update: if isVerifiedEmail()
+        && isValidId(roleId)
+        && isValidRolePermissionConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().role == existing().role
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isRecordOwner()
+            && (incoming().ownerUid == request.auth.uid || (hasActiveGrant() && grantedRole() in ['owner', 'manager', 'audit', 'itadmin']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'amharicLabel', 'active', 'modules', 'capabilities', 'passwordHash', 'passwordCustomized', 'updatedBy', 'updatedAt']))
+        );
+      allow delete: if isValidId(roleId) && isAdmin();
+    }
+
+    match /jebena_batches/{batchId} {
+      allow get: if isVerifiedEmail() && isValidId(batchId) && (isAdmin() || isRecordOwner());
+      allow list: if isBootstrappedAdmin() || (isVerifiedEmail() && canAccessOwnerUid(existing().ownerUid));
+      allow create: if isVerifiedEmail()
+        && isValidId(batchId)
+        && isValidJebenaBatchEntry(incoming())
+        && incoming().id == batchId
+        && canAccessOwnerUid(incoming().ownerUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(batchId) && (isAdmin() || isRecordOwner());
     }
   }
 }

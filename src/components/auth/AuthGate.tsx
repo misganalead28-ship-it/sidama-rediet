@@ -81,7 +81,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       return;
     }
     setSigningIn(true);
-    const res = await onPasswordLogin(username.trim(), password);
+    const res = await onPasswordLogin(username.trim(), password.trim());
     if (!res.ok) {
       setErrorMsg(res.error ?? 'Invalid username or password.');
     }

@@ -3,8 +3,7 @@ import {
   ArrowRight,
   Check,
   ClipboardCheck,
-  Eye,
-  EyeOff,
+  Download,
   PackageCheck,
   Pencil,
   Plus,
@@ -90,6 +89,7 @@ export const StoreModule: React.FC = () => {
     calendarMode,
     registerHeaderTasks,
     activeTaskId,
+    setActiveTaskId,
     receiveStorePurchase,
     fulfillRequisition,
     rejectRequisition,
@@ -137,7 +137,6 @@ export const StoreModule: React.FC = () => {
   const [stockCategoryFilter, setStockCategoryFilter] = useState<
     'ALL' | Exclude<InventoryCategory, 'fixed_assets'>
   >('ALL');
-  const [showMovementLog, setShowMovementLog] = useState(false);
   const [stockSearch, setStockSearch] = useState('');
 
   // Empty Crates & Bottle Return Ledger state (Defaults to 'Crate' for Storekeeper)
@@ -161,7 +160,21 @@ export const StoreModule: React.FC = () => {
   const [bottleSideFilter, setBottleSideFilter] = useState<
     'ALL' | 'Customer' | 'Beer Distributor'
   >('ALL');
+  const [bottleUnitFilter, setBottleUnitFilter] = useState<'ALL' | 'Crate' | 'Bottle'>('ALL');
   const [bottleStatusFilter, setBottleStatusFilter] = useState<'ALL' | 'OPEN' | 'COMPLETED'>('ALL');
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const runLocked = (key: string, fn: () => void) => {
+    if (busyKey !== null) return;
+    setBusyKey(key);
+    try {
+      fn();
+    } finally {
+      window.setTimeout(() => {
+        setBusyKey((curr) => (curr === key ? null : curr));
+      }, 350);
+    }
+  };
 
   // Fixed Assets Register filter & modals
   const [assetLocationFilter, setAssetLocationFilter] = useState<string>('ALL');
@@ -209,13 +222,24 @@ export const StoreModule: React.FC = () => {
     [db.bottleReturns]
   );
 
+  const [receiveSubTab, setReceiveSubTab] = useState<'receive' | 'reconcile'>('receive');
+  const [issueSubTab, setIssueSubTab] = useState<'requests' | 'direct'>('requests');
+  const [crateSubTab, setCrateSubTab] = useState<'ledger' | 'record'>('ledger');
+
+  useEffect(() => {
+    setReceiveSubTab('receive');
+    setIssueSubTab('requests');
+    setCrateSubTab('ledger');
+    setFeedback(null);
+  }, [activeTaskId]);
+
   useEffect(() => {
     registerHeaderTasks(
       'store',
       [
         {
           id: 'receive_stock',
-          label: language === 'am' ? 'እቃ መቀበል እና ማተሳሰብ' : 'Receive Stock & Reconcile',
+          label: language === 'am' ? 'እቃ መቀበል እና ማተሳሰብ' : 'Receive & Reconcile',
           badge: pendingPurchases.length > 0 ? pendingPurchases.length : undefined,
         },
         {
@@ -230,8 +254,12 @@ export const StoreModule: React.FC = () => {
             pendingBottleConfirmations.length > 0 ? pendingBottleConfirmations.length : undefined,
         },
         {
-          id: 'reconcile_assets',
-          label: language === 'am' ? 'ስቶክ እና ቋሚ ንብረቶች' : 'Stock Ledger & Fixed Assets',
+          id: 'stock_balance',
+          label: language === 'am' ? 'የስቶር ስቶክ ዝርዝር' : 'Consumable Stock',
+        },
+        {
+          id: 'fixed_assets',
+          label: language === 'am' ? 'ቋሚ ንብረቶች መዝገብ' : 'Fixed Assets',
         },
       ],
       'receive_stock'
@@ -390,12 +418,15 @@ export const StoreModule: React.FC = () => {
       } else if (bottleSideFilter !== 'ALL' && b.partyType !== bottleSideFilter) {
         return false;
       }
+      if (bottleUnitFilter !== 'ALL' && b.unit !== bottleUnitFilter) {
+        return false;
+      }
       const isDone = (b.returnStatus ?? 'Pending') === 'Full Return';
       if (bottleStatusFilter === 'OPEN' && isDone) return false;
       if (bottleStatusFilter === 'COMPLETED' && !isDone) return false;
       return true;
     });
-  }, [db.bottleReturns, bottleSideFilter, bottleStatusFilter]);
+  }, [db.bottleReturns, bottleSideFilter, bottleUnitFilter, bottleStatusFilter]);
 
   const physicalCountPreview = useMemo(() => {
     if (recPhysicalVal.trim() === '') return null;
@@ -410,31 +441,33 @@ export const StoreModule: React.FC = () => {
   const handleDirectIssue = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedIssueItem) return;
-    const q = Number(issueQty);
-    const res = recordStockOut({
-      itemId: selectedIssueItem.id,
-      quantity: q,
-      department: issueDept,
-      staffName: issueStaff.trim() || `${issueDept} Staff`,
-      date: todayISO,
+    runLocked('direct_issue', () => {
+      const q = Number(issueQty);
+      const res = recordStockOut({
+        itemId: selectedIssueItem.id,
+        quantity: q,
+        department: issueDept,
+        staffName: issueStaff.trim() || `${issueDept} Staff`,
+        date: todayISO,
+      });
+      if (!res.ok) {
+        setFeedback({ ok: false, text: res.error ?? 'Failed to issue stock.' });
+        return;
+      }
+      const needsDeptConfirm =
+        issueDept === 'Bar' || issueDept === 'Kitchen' || issueDept === 'Jebena Buna';
+      setFeedback({
+        ok: true,
+        text: needsDeptConfirm
+          ? language === 'am'
+            ? `${q} ${selectedIssueItem.unit} ${selectedIssueItem.amharicName || selectedIssueItem.name} ለ${issueDept} ተልኳል — የመቀበያ ማረጋገጫ በመጠባበቅ ላይ።`
+            : `Issued ${q} ${selectedIssueItem.unit} of ${selectedIssueItem.name} to ${issueDept} — awaiting ${issueDept} receipt confirmation.`
+          : language === 'am'
+          ? `${q} ${selectedIssueItem.unit} ${selectedIssueItem.amharicName || selectedIssueItem.name} ለ${issueDept} ተሰጥቷል።`
+          : `Issued ${q} ${selectedIssueItem.unit} of ${selectedIssueItem.name} to ${issueDept}.`,
+      });
+      setIssueQty('1');
     });
-    if (!res.ok) {
-      setFeedback({ ok: false, text: res.error ?? 'Failed to issue stock.' });
-      return;
-    }
-    const needsDeptConfirm =
-      issueDept === 'Bar' || issueDept === 'Kitchen' || issueDept === 'Jebena Buna';
-    setFeedback({
-      ok: true,
-      text: needsDeptConfirm
-        ? language === 'am'
-          ? `${q} ${selectedIssueItem.unit} ${selectedIssueItem.amharicName || selectedIssueItem.name} ለ${issueDept} ተልኳል — የመቀበያ ማረጋገጫ በመጠባበቅ ላይ።`
-          : `Issued ${q} ${selectedIssueItem.unit} of ${selectedIssueItem.name} to ${issueDept} — awaiting ${issueDept} receipt confirmation.`
-        : language === 'am'
-        ? `${q} ${selectedIssueItem.unit} ${selectedIssueItem.amharicName || selectedIssueItem.name} ለ${issueDept} ተሰጥቷል።`
-        : `Issued ${q} ${selectedIssueItem.unit} of ${selectedIssueItem.name} to ${issueDept}.`,
-    });
-    setIssueQty('1');
   };
 
   const handleRequestOwnerSubmit = (e: React.FormEvent) => {
@@ -442,22 +475,24 @@ export const StoreModule: React.FC = () => {
     const targetId = reqItemId || consumableInventory[0]?.id;
     const q = Number(reqQty);
     if (!targetId || q <= 0) return;
-    createRequisition({
-      itemId: targetId,
-      quantity: q,
-      department: 'Main Store',
-      requestTarget: 'owner',
-      date: todayISO,
-      notes: reqNote.trim() || undefined,
-    });
-    setShowRequestOwner(false);
-    setReqNote('');
-    setFeedback({
-      ok: true,
-      text:
-        language === 'am'
-          ? 'የእቃ መሙያ ጥያቄ ለባለቤቱ ተልኳል።'
-          : 'Replenishment request sent to Owner/Manager.',
+    runLocked('req_owner', () => {
+      createRequisition({
+        itemId: targetId,
+        quantity: q,
+        department: 'Main Store',
+        requestTarget: 'owner',
+        date: todayISO,
+        notes: reqNote.trim() || undefined,
+      });
+      setShowRequestOwner(false);
+      setReqNote('');
+      setFeedback({
+        ok: true,
+        text:
+          language === 'am'
+            ? 'የእቃ መሙያ ጥያቄ ለባለቤቱ ተልኳል።'
+            : 'Replenishment request sent to Owner/Manager.',
+      });
     });
   };
 
@@ -466,30 +501,32 @@ export const StoreModule: React.FC = () => {
     if (!selectedBottleItem) return;
     const q = Number(bottleQty);
     if (q <= 0 || !bottlePartyName.trim()) return;
-    const res = recordBottleReturn({
-      date: todayISO,
-      itemId: selectedBottleItem.id,
-      partyType: bottlePartyType,
-      partyName: bottlePartyName.trim(),
-      direction: bottleDirection,
-      quantity: q,
-      unit: bottleUnit,
-      notes: bottleNotes.trim() || undefined,
+    runLocked('bottle_entry', () => {
+      const res = recordBottleReturn({
+        date: todayISO,
+        itemId: selectedBottleItem.id,
+        partyType: bottlePartyType,
+        partyName: bottlePartyName.trim(),
+        direction: bottleDirection,
+        quantity: q,
+        unit: bottleUnit,
+        notes: bottleNotes.trim() || undefined,
+      });
+      if (!res.ok) {
+        setFeedback({ ok: false, text: res.error ?? 'Failed to record crate/bottle entry.' });
+        return;
+      }
+      setFeedback({
+        ok: true,
+        text:
+          language === 'am'
+            ? `${q} ${bottleUnit} ${selectedBottleItem.amharicName || selectedBottleItem.name} በባዶ ሳጥኖች እና ጠርሙሶች መዝገብ ተመዝግቧል።`
+            : `Recorded ${q} ${bottleUnit} (${bottleDirection}) for ${selectedBottleItem.name} · ${bottlePartyName.trim()}.`,
+      });
+      setBottleQty('1');
+      setBottleNotes('');
+      setBottlePartyName('');
     });
-    if (!res.ok) {
-      setFeedback({ ok: false, text: res.error ?? 'Failed to record crate/bottle entry.' });
-      return;
-    }
-    setFeedback({
-      ok: true,
-      text:
-        language === 'am'
-          ? `${q} ${bottleUnit} ${selectedBottleItem.amharicName || selectedBottleItem.name} በባዶ ሳጥኖች እና ጠርሙሶች መዝገብ ተመዝግቧል።`
-          : `Recorded ${q} ${bottleUnit} (${bottleDirection}) for ${selectedBottleItem.name} · ${bottlePartyName.trim()}.`,
-    });
-    setBottleQty('1');
-    setBottleNotes('');
-    setBottlePartyName('');
   };
 
   const handleAddFixedAssetSubmit = (e: React.FormEvent) => {
@@ -498,35 +535,37 @@ export const StoreModule: React.FC = () => {
     const cost = Math.max(0, Number(newAssetCost) || 0);
     if (!newAssetName.trim()) return;
 
-    const generatedSku =
-      newAssetSku.trim() || `FA-${String(fixedAssets.length + 101).padStart(3, '0')}`;
+    runLocked('add_asset', () => {
+      const generatedSku =
+        newAssetSku.trim() || `FA-${String(fixedAssets.length + 101).padStart(3, '0')}`;
 
-    addInventoryItem({
-      sku: generatedSku,
-      name: newAssetName.trim(),
-      amharicName: newAssetAmName.trim() || newAssetName.trim(),
-      category: 'fixed_assets',
-      subCategory: newAssetCategory,
-      brandOrLocation: newAssetLocation,
-      unit: newAssetUnit,
-      lifespan: newAssetLifespan,
-      assetStatus: newAssetStatus,
-      quantity: q,
-      minThreshold: 1,
-      unitCost: cost,
-    });
+      addInventoryItem({
+        sku: generatedSku,
+        name: newAssetName.trim(),
+        amharicName: newAssetAmName.trim() || newAssetName.trim(),
+        category: 'fixed_assets',
+        subCategory: newAssetCategory,
+        brandOrLocation: newAssetLocation,
+        unit: newAssetUnit,
+        lifespan: newAssetLifespan,
+        assetStatus: newAssetStatus,
+        quantity: q,
+        minThreshold: 1,
+        unitCost: cost,
+      });
 
-    setShowAddAssetModal(false);
-    setNewAssetSku('');
-    setNewAssetName('');
-    setNewAssetAmName('');
-    setNewAssetQty('1');
-    setFeedback({
-      ok: true,
-      text:
-        language === 'am'
-          ? `ቋሚ ንብረት ${newAssetAmName.trim() || newAssetName.trim()} (${generatedSku}) ተመዝግቧል።`
-          : `Registered fixed asset ${newAssetName.trim()} (${generatedSku}) in ${newAssetLocation}.`,
+      setShowAddAssetModal(false);
+      setNewAssetSku('');
+      setNewAssetName('');
+      setNewAssetAmName('');
+      setNewAssetQty('1');
+      setFeedback({
+        ok: true,
+        text:
+          language === 'am'
+            ? `ቋሚ ንብረት ${newAssetAmName.trim() || newAssetName.trim()} (${generatedSku}) ተመዝግቧል።`
+            : `Registered fixed asset ${newAssetName.trim()} (${generatedSku}) in ${newAssetLocation}.`,
+      });
     });
   };
 
@@ -541,20 +580,22 @@ export const StoreModule: React.FC = () => {
   const handleSaveEditAsset = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAsset) return;
-    updateFixedAsset(editingAsset.id, {
-      assetStatus: editAssetStatus,
-      brandOrLocation: editAssetLocation,
-      lifespan: editAssetLifespan,
-      quantity: Math.max(0, Number(editAssetQty) || 0),
+    runLocked(`edit_asset-${editingAsset.id}`, () => {
+      updateFixedAsset(editingAsset.id, {
+        assetStatus: editAssetStatus,
+        brandOrLocation: editAssetLocation,
+        lifespan: editAssetLifespan,
+        quantity: Math.max(0, Number(editAssetQty) || 0),
+      });
+      setFeedback({
+        ok: true,
+        text:
+          language === 'am'
+            ? `የ${editingAsset.amharicName || editingAsset.name} ሁኔታ (${editAssetStatus}) ተዘምኗል።`
+            : `Updated ${editingAsset.name} status to ${editAssetStatus} (${editAssetLocation}).`,
+      });
+      setEditingAsset(null);
     });
-    setFeedback({
-      ok: true,
-      text:
-        language === 'am'
-          ? `የ${editingAsset.amharicName || editingAsset.name} ሁኔታ (${editAssetStatus}) ተዘምኗል።`
-          : `Updated ${editingAsset.name} status to ${editAssetStatus} (${editAssetLocation}).`,
-    });
-    setEditingAsset(null);
   };
 
   return (
@@ -563,102 +604,6 @@ export const StoreModule: React.FC = () => {
         reportTitle="Sidama Rediet Hotel — Store, Empty Crates & Fixed Assets Register"
         reportSubtitle={`As of ${formatDisplayDate(todayISO, calendarMode, language)}`}
       />
-
-      {/* Light Quick-Action Bar */}
-      <div className="bg-white border border-amber-200/80 rounded-xl px-5 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-wrap items-center justify-between gap-3 no-print">
-        <div className="text-xs text-slate-600">
-          <span className="font-bold text-slate-900">
-            {language === 'am'
-              ? 'ዋና ስቶር — ስቶክ፣ ባዶ ሳጥኖች እና ቋሚ ንብረቶች'
-              : 'Main Store — Stock, Empty Crates & Fixed Assets'}
-          </span>
-          <span className="hidden sm:inline text-slate-400"> · </span>
-          <span className="hidden sm:inline">
-            {language === 'am'
-              ? 'ከላይ ያሉትን የተግባር ቁልፎች በመጠቀም ይስሩ'
-              : 'Switch workflows directly from the Hero Header task buttons above'}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowRequestOwner(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>{language === 'am' ? 'ከባለቤቱ እቃ ጠይቅ' : 'Request Stock from Owner'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowAddAssetModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#4D7C5B] hover:bg-[#2E5A3D] rounded-lg cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{language === 'am' ? 'ቋሚ ንብረት መዝግብ' : 'Register Fixed Asset'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Storekeeper KPI Overview Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            {language === 'am' ? 'የስቶር ስቶክ ዋጋ' : 'Consumable Stock Value'}
-          </div>
-          <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-slate-950">
-            {formatETB(storeTotals.remVal)}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {consumableInventory.length} {language === 'am' ? 'እቃዎች' : 'items'} ·{' '}
-            <span className={storeTotals.lowStockCount > 0 ? 'text-rose-700 font-semibold' : ''}>
-              {storeTotals.lowStockCount} {language === 'am' ? 'ዝቅተኛ' : 'low stock'}
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            {language === 'am' ? 'ያልተመለሱ ባዶ ሳጥኖች' : 'Open Empty Crates'}
-          </div>
-          <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-amber-700">
-            {crateSummary.totalOpenCrates} {language === 'am' ? 'ሳጥን' : 'Crates'}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {language === 'am' ? 'ለደንበኛ' : 'Cust'}: {crateSummary.customerOpenCrates} ·{' '}
-            {language === 'am' ? 'ከአከፋፋይ' : 'Dist'}: {crateSummary.distributorOpenCrates} ·{' '}
-            {crateSummary.totalOpenBottles} {language === 'am' ? 'ጠርሙስ' : 'Bottles'}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            {language === 'am' ? 'የቋሚ ንብረቶች መዝገብ' : 'Fixed Assets Value'}
-          </div>
-          <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-slate-950">
-            {formatETB(assetSummary.totalValue)}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {assetSummary.totalUnits} {language === 'am' ? 'ቁጥር' : 'units'} ·{' '}
-            <span className={assetSummary.repairCount > 0 ? 'text-amber-700 font-semibold' : ''}>
-              {assetSummary.repairCount} {language === 'am' ? 'በጥገና' : 'under repair'}
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            {language === 'am' ? 'የሚጠብቁ ርክክቦች' : 'Pending Handovers'}
-          </div>
-          <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-slate-950">
-            {pendingPurchases.length + pendingDeptRequests.length + pendingBottleConfirmations.length}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {pendingPurchases.length} {language === 'am' ? 'ግዢ' : 'in'} · {pendingDeptRequests.length}{' '}
-            {language === 'am' ? 'ጥያቄ' : 'req'} · {pendingBottleConfirmations.length}{' '}
-            {language === 'am' ? 'ጠርሙስ' : 'bar ret'}
-          </div>
-        </div>
-      </div>
 
       {feedback && (
         <div
@@ -675,11 +620,155 @@ export const StoreModule: React.FC = () => {
         </div>
       )}
 
+      {currentTask === '__summary__' && (
+        <div className="bg-white border border-amber-200 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-amber-100">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                {language === 'am' ? 'የዋና ስቶር የስራ ማጠቃለያ' : 'Main Store Workspace Summary'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {language === 'am'
+                  ? 'ከላይ ያሉትን ቁልፎች ወይም ከታች ያሉትን አቋራጮች በመጫን አንድ ተግባር ይክፈቱ።'
+                  : 'Select a Header button or quick action below to open one focused view.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 no-print">
+              <button
+                type="button"
+                onClick={() => setShowRequestOwner(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{language === 'am' ? 'ከባለቤቱ እቃ ጠይቅ' : 'Request Stock'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddAssetModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#4D7C5B] hover:bg-[#2E5A3D] rounded-lg cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{language === 'am' ? 'ቋሚ ንብረት መዝግብ' : 'Register Asset'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-[#ECFDF5] border border-emerald-200 rounded-xl p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#2E5A3D]">
+                {language === 'am' ? 'የስቶር ስቶክ ዋጋ' : 'Consumable Stock Value'}
+              </div>
+              <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-slate-950">
+                {formatETB(storeTotals.remVal)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-600 tabular-nums">
+                {consumableInventory.length} items · {storeTotals.lowStockCount} low
+              </div>
+            </div>
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-900">
+                {language === 'am' ? 'ያልተመለሱ ባዶ ሳጥኖች' : 'Open Empty Crates'}
+              </div>
+              <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-[#D97706]">
+                {crateSummary.totalOpenCrates} Crates · {crateSummary.totalOpenBottles} Btl
+              </div>
+              <div className="mt-1 text-[11px] text-slate-600 tabular-nums">
+                Cust {crateSummary.customerOpenCrates} · Dist {crateSummary.distributorOpenCrates}
+              </div>
+            </div>
+            <div className="bg-[#F8FAFC] border border-slate-200 rounded-xl p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'የቋሚ ንብረቶች ዋጋ' : 'Fixed Assets Value'}
+              </div>
+              <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-slate-950">
+                {formatETB(assetSummary.totalValue)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                {assetSummary.totalUnits} units · {assetSummary.repairCount} repair
+              </div>
+            </div>
+            <div className="bg-[#F8FAFC] border border-slate-200 rounded-xl p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {language === 'am' ? 'የሚጠብቁ ርክክቦች' : 'Pending Handovers'}
+              </div>
+              <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-slate-950">
+                {pendingPurchases.length + pendingDeptRequests.length + pendingBottleConfirmations.length}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                {pendingPurchases.length} in · {pendingDeptRequests.length} req · {pendingBottleConfirmations.length} ret
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2 pt-1">
+            {(
+              [
+                { id: 'receive_stock', label: language === 'am' ? 'እቃ መቀበል እና ማተሳሰብ' : 'Receive & Reconcile' },
+                { id: 'issue_dept', label: language === 'am' ? 'ለክፍሎች እቃ ማውጣት' : 'Issue to Departments' },
+                { id: 'crates_bottles', label: language === 'am' ? 'ባዶ ሳጥኖች እና ጠርሙሶች' : 'Empty Crates & Bottles' },
+                { id: 'stock_balance', label: language === 'am' ? 'የስቶር ስቶክ ዝርዝር' : 'Consumable Stock' },
+                { id: 'fixed_assets', label: language === 'am' ? 'ቋሚ ንብረቶች መዝገብ' : 'Fixed Assets' },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => setActiveTaskId(btn.id)}
+                className="px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50/70 hover:bg-amber-100 text-xs font-bold text-amber-950 cursor-pointer"
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* =================================================================== */}
-      {/* TASK 1: RECEIVE STOCK & RECONCILE WITH OWNER                        */}
+      {/* TASK 1: RECEIVE STOCK & RECONCILE WITH OWNER (SINGLE-VIEW)          */}
       {/* =================================================================== */}
       {currentTask === 'receive_stock' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl p-2 no-print">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setReceiveSubTab('receive')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                  receiveSubTab === 'receive'
+                    ? 'bg-[#D97706] text-white border-[#D97706]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                }`}
+              >
+                <span>{language === 'am' ? 'ከባለቤቱ የገባ እቃ መቀበል' : 'Receive Purchased Stock'}</span>
+                {pendingPurchases.length > 0 && (
+                  <span className="rounded-md px-1.5 py-0.5 font-mono text-[10px] bg-amber-100 text-amber-900">
+                    {pendingPurchases.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setReceiveSubTab('reconcile')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                  receiveSubTab === 'reconcile'
+                    ? 'bg-[#D97706] text-white border-[#D97706]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                }`}
+              >
+                {language === 'am' ? 'ከባለቤቱ ጋር ሂሳብ መተሳሰብ' : 'Reconcile with Owner'}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRequestOwner(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#4D7C5B] hover:bg-[#2E5A3D] rounded-lg cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{language === 'am' ? 'ከባለቤቱ እቃ ጠይቅ' : 'Request Stock from Owner'}</span>
+            </button>
+          </div>
+
+          {receiveSubTab === 'receive' ? (
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <div className="flex items-center gap-2">
@@ -718,18 +807,21 @@ export const StoreModule: React.FC = () => {
                         </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            const r = receiveStorePurchase(p.id);
-                            setFeedback({
-                              ok: r.ok,
-                              text: r.ok
-                                ? language === 'am'
-                                  ? `${p.quantity} ${p.unit} ${p.itemName} ወደ ስቶር ገብቷል።`
-                                  : `Received ${p.quantity} ${p.unit} of ${p.itemName} into Main Store.`
-                                : r.error ?? 'Error',
-                            });
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white text-xs font-bold rounded-lg cursor-pointer shrink-0 no-print"
+                          disabled={busyKey !== null}
+                          onClick={() =>
+                            runLocked(`recv-${p.id}`, () => {
+                              const r = receiveStorePurchase(p.id);
+                              setFeedback({
+                                ok: r.ok,
+                                text: r.ok
+                                  ? language === 'am'
+                                    ? `${p.quantity} ${p.unit} ${p.itemName} ወደ ስቶር ገብቷል።`
+                                    : `Received ${p.quantity} ${p.unit} of ${p.itemName} into Main Store.`
+                                  : r.error ?? 'Error',
+                              });
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] disabled:opacity-50 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0 no-print"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>{language === 'am' ? 'ተቀበል' : 'Receive into Store'}</span>
@@ -739,8 +831,7 @@ export const StoreModule: React.FC = () => {
                   </div>
                 )}
               </div>
-
-              {/* Storekeeper -> Owner Reconciliation with Physical Count Variance */}
+          ) : (
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                 <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
                   <ClipboardCheck className="w-5 h-5 text-amber-600" />
@@ -822,43 +913,88 @@ export const StoreModule: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    const parsedPhysical =
-                      recPhysicalVal.trim() !== '' ? Number(recPhysicalVal) : undefined;
-                    const r = submitStoreReconciliation({
-                      periodLabel: recPeriod,
-                      physicalStockValue:
-                        parsedPhysical !== undefined && Number.isFinite(parsedPhysical)
-                          ? parsedPhysical
-                          : undefined,
-                      varianceNote: recNote,
-                    });
-                    setFeedback({
-                      ok: r.ok,
-                      text: r.ok
-                        ? language === 'am'
-                          ? 'የስቶር ማተሳሰቢያ ለባለቤቱ ተልኳል።'
-                          : 'Store reconciliation submitted to Owner.'
-                        : r.error ?? 'Error',
-                    });
-                    if (r.ok) {
-                      setRecNote('');
-                      setRecPhysicalVal('');
-                    }
-                  }}
-                  className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 text-white text-xs font-bold rounded-lg cursor-pointer no-print transition-colors"
+                  disabled={busyKey !== null}
+                  onClick={() =>
+                    runLocked('reconcile_store', () => {
+                      const parsedPhysical =
+                        recPhysicalVal.trim() !== '' ? Number(recPhysicalVal) : undefined;
+                      const r = submitStoreReconciliation({
+                        periodLabel: recPeriod,
+                        physicalStockValue:
+                          parsedPhysical !== undefined && Number.isFinite(parsedPhysical)
+                            ? parsedPhysical
+                            : undefined,
+                        varianceNote: recNote,
+                      });
+                      setFeedback({
+                        ok: r.ok,
+                        text: r.ok
+                          ? language === 'am'
+                            ? 'የስቶር ማተሳሰቢያ ለባለቤቱ ተልኳል።'
+                            : 'Store reconciliation submitted to Owner.'
+                          : r.error ?? 'Error',
+                      });
+                      if (r.ok) {
+                        setRecNote('');
+                        setRecPhysicalVal('');
+                      }
+                    })
+                  }
+                  className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg cursor-pointer no-print transition-colors"
                 >
                   {language === 'am' ? 'ሂሳብ ለባለቤቱ አቅርብ' : 'Submit Reconciliation to Owner'}
                 </button>
               </div>
+          )}
         </div>
       )}
 
       {/* =================================================================== */}
-      {/* TASK 2: ISSUE TO DEPARTMENTS (ባር / ኪችን / ጀበና ቡና)                 */}
+      {/* TASK 2: ISSUE TO DEPARTMENTS (SINGLE-VIEW)                          */}
       {/* =================================================================== */}
       {currentTask === 'issue_dept' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl p-2 no-print">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIssueSubTab('requests')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                  issueSubTab === 'requests'
+                    ? 'bg-[#D97706] text-white border-[#D97706]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                }`}
+              >
+                <span>{language === 'am' ? 'የክፍሎች የእቃ ጥያቄዎች' : 'Department Requests'}</span>
+                {pendingDeptRequests.length > 0 && (
+                  <span className="rounded-md px-1.5 py-0.5 font-mono text-[10px] bg-amber-100 text-amber-900">
+                    {pendingDeptRequests.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIssueSubTab('direct')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                  issueSubTab === 'direct'
+                    ? 'bg-[#D97706] text-white border-[#D97706]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                }`}
+              >
+                {language === 'am' ? 'ቀጥታ እቃ ማውጣት' : 'Direct Stock Issue'}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRequestOwner(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#4D7C5B] hover:bg-[#2E5A3D] rounded-lg cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{language === 'am' ? 'ከባለቤቱ እቃ ጠይቅ' : 'Request from Owner'}</span>
+            </button>
+          </div>
+
+          {issueSubTab === 'requests' ? (
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <h2 className="text-base font-bold text-slate-950">
@@ -895,33 +1031,41 @@ export const StoreModule: React.FC = () => {
                         <div className="flex items-center gap-1.5 shrink-0 no-print">
                           <button
                             type="button"
-                            onClick={() => {
-                              const r = fulfillRequisition(req.id);
-                              const isTwoStep =
-                                req.department === 'Bar' ||
-                                req.department === 'Kitchen' ||
-                                req.department === 'Jebena Buna';
-                              setFeedback({
-                                ok: r.ok,
-                                text: r.ok
-                                  ? isTwoStep
-                                    ? language === 'am'
-                                      ? `${req.quantity} ${req.unit} ${req.itemName} ለ${req.department} ተልኳል — የመቀበያ ማረጋገጫ በመጠባበቅ ላይ።`
-                                      : `Issued ${req.quantity} ${req.unit} of ${req.itemName} to ${req.department} — awaiting receipt confirmation.`
-                                    : language === 'am'
-                                    ? `${req.quantity} ${req.unit} ${req.itemName} ለ${req.department} ተሰጥቷል።`
-                                    : `Issued ${req.quantity} ${req.unit} of ${req.itemName} to ${req.department}.`
-                                  : r.error ?? 'Error',
-                              });
-                            }}
-                            className="px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer"
+                            disabled={busyKey !== null}
+                            onClick={() =>
+                              runLocked(`fulfill-${req.id}`, () => {
+                                const r = fulfillRequisition(req.id);
+                                const isTwoStep =
+                                  req.department === 'Bar' ||
+                                  req.department === 'Kitchen' ||
+                                  req.department === 'Jebena Buna';
+                                setFeedback({
+                                  ok: r.ok,
+                                  text: r.ok
+                                    ? isTwoStep
+                                      ? language === 'am'
+                                        ? `${req.quantity} ${req.unit} ${req.itemName} ለ${req.department} ተልኳል — የመቀበያ ማረጋገጫ በመጠባበቅ ላይ።`
+                                        : `Issued ${req.quantity} ${req.unit} of ${req.itemName} to ${req.department} — awaiting receipt confirmation.`
+                                      : language === 'am'
+                                      ? `${req.quantity} ${req.unit} ${req.itemName} ለ${req.department} ተሰጥቷል።`
+                                      : `Issued ${req.quantity} ${req.unit} of ${req.itemName} to ${req.department}.`
+                                    : r.error ?? 'Error',
+                                });
+                              })
+                            }
+                            className="px-3.5 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer"
                           >
                             {language === 'am' ? 'ስጥ (Issue)' : 'Issue'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => rejectRequisition(req.id)}
-                            className="px-2.5 py-2 bg-white border border-slate-300 text-rose-700 font-semibold rounded-lg cursor-pointer"
+                            disabled={busyKey !== null}
+                            onClick={() =>
+                              runLocked(`reject-${req.id}`, () => {
+                                rejectRequisition(req.id);
+                              })
+                            }
+                            className="px-2.5 py-2 bg-white border border-slate-300 disabled:opacity-50 text-rose-700 font-semibold rounded-lg cursor-pointer"
                           >
                             {language === 'am' ? 'ተው' : 'Reject'}
                           </button>
@@ -931,11 +1075,10 @@ export const StoreModule: React.FC = () => {
                   </div>
                 )}
               </div>
-
-              {/* Direct Issue to Department (LOV) */}
+          ) : (
               <form
                 onSubmit={handleDirectIssue}
-                className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print"
+                className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] max-w-2xl no-print"
               >
                 <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
                   <ArrowRight className="w-5 h-5 text-amber-600" />
@@ -1025,20 +1168,22 @@ export const StoreModule: React.FC = () => {
 
                   <button
                     type="submit"
-                    className="w-full py-3 bg-[#D97706] hover:bg-amber-700 text-white text-sm font-bold rounded-xl cursor-pointer transition-colors"
+                    disabled={busyKey !== null}
+                    className="w-full py-3 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white text-sm font-bold rounded-xl cursor-pointer transition-colors"
                   >
                     {language === 'am' ? `ወደ ${issueDept} አውጣ` : `Issue Stock to ${issueDept}`}
                   </button>
                 </div>
               </form>
+          )}
         </div>
       )}
 
       {/* =================================================================== */}
-      {/* TASK 4 PART A: STOCK BALANCE & MOVEMENTS (under reconcile_assets)   */}
+      {/* TASK 4: STOCK BALANCE & MOVEMENTS (stock_balance)                   */}
       {/* =================================================================== */}
-      {currentTask === 'reconcile_assets' && (
-        <div className="space-y-6">
+      {currentTask === 'stock_balance' && (
+        <div className="space-y-4">
           {/* Main Store Consumable Stock Balance (Category LOV + Search + CSV) */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
@@ -1089,11 +1234,29 @@ export const StoreModule: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowMovementLog((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer no-print"
+                  onClick={() =>
+                    exportToCSV(
+                      `store-movements-${todayISO}`,
+                      ['Date', 'Type', 'Item', 'Qty', 'Unit', 'Dept / Supplier', 'Recorded By'],
+                      db.movements.map((m) => [
+                        m.date,
+                        m.type,
+                        m.itemName,
+                        m.quantity,
+                        m.unit,
+                        m.department || m.supplierName || 'Main Store',
+                        m.recordedBy,
+                      ])
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-amber-50 rounded-lg cursor-pointer no-print"
                 >
-                  {showMovementLog ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>{language === 'am' ? 'የእንቅስቃሴ ታሪክ' : 'Movements Log'}</span>
+                  <Download className="w-3.5 h-3.5 text-[#D97706]" />
+                  <span>
+                    {language === 'am'
+                      ? `እንቅስቃሴ CSV (${db.movements.length})`
+                      : `Export Movements CSV (${db.movements.length})`}
+                  </span>
                 </button>
                 <TableExportBar
                   onExportCsv={() =>
@@ -1174,117 +1337,56 @@ export const StoreModule: React.FC = () => {
               </table>
             </div>
           </div>
-
-          {/* Toggleable Movements Log */}
-          {showMovementLog && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-sm font-bold text-slate-900">
-                  {language === 'am' ? 'የስቶር ገቢ እና ወጪ ታሪክ' : 'Store Stock Movements'}
-                </span>
-                <TableExportBar
-                  onExportCsv={() =>
-                    exportToCSV(
-                      `store-movements-${todayISO}`,
-                      ['Date', 'Type', 'Item', 'Qty', 'Unit', 'Dept / Supplier', 'Recorded By'],
-                      db.movements.map((m) => [
-                        m.date,
-                        m.type,
-                        m.itemName,
-                        m.quantity,
-                        m.unit,
-                        m.department || m.supplierName || 'Main Store',
-                        m.recordedBy,
-                      ])
-                    )
-                  }
-                />
-              </div>
-              <div className="overflow-x-auto max-h-80 overflow-y-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
-                    <tr>
-                      <th className="py-2.5 px-4">Date</th>
-                      <th className="py-2.5 px-4">Type</th>
-                      <th className="py-2.5 px-4">Item</th>
-                      <th className="py-2.5 px-4 text-right">Qty</th>
-                      <th className="py-2.5 px-4">Dept / Supplier</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {db.movements.slice(0, 40).map((m) => (
-                      <tr key={m.id}>
-                        <td className="py-2.5 px-4 tabular-nums">
-                          {formatDisplayDate(m.date, calendarMode, language)}
-                        </td>
-                        <td className="py-2.5 px-4 font-semibold">
-                          <span
-                            className={
-                              m.type === 'stock_in' ? 'text-emerald-700' : 'text-rose-700'
-                            }
-                          >
-                            {m.type === 'stock_in'
-                              ? 'Stock-In'
-                              : m.type === 'stock_out'
-                              ? 'Issued'
-                              : 'Wastage'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-4 font-semibold text-slate-900">{m.itemName}</td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                          {m.quantity} {m.unit}
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-600">
-                          {m.department || m.supplierName || 'Main Store'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
       {/* =================================================================== */}
-      {/* TASK 3: EMPTY CRATES & BOTTLES (ባዶ ሳጥኖች እና ጠርሙሶች)                */}
+      {/* TASK 3: EMPTY CRATES & BOTTLES (SINGLE-VIEW)                        */}
       {/* =================================================================== */}
       {currentTask === 'crates_bottles' && (
-        <div className="space-y-6">
-          {/* Empty Crates Summary Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                {language === 'am' ? 'ለደንበኛ የተሰጡ ያልተመለሱ' : 'Open Customer Crates / Bottles'}
-              </div>
-              <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-950">
-                {crateSummary.customerOpenCrates} {language === 'am' ? 'ሳጥን' : 'Crates'} ·{' '}
-                {crateSummary.customerOpenBottles} {language === 'am' ? 'ጠርሙስ' : 'Bottles'}
-              </div>
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCrateSubTab('ledger')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                  crateSubTab === 'ledger'
+                    ? 'bg-[#D97706] text-white border-[#D97706]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                }`}
+              >
+                {language === 'am' ? 'የባዶ ሳጥኖች እና ጠርሙሶች ዝርዝር' : 'Empty Crates & Bottles Ledger'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCrateSubTab('record')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                  crateSubTab === 'record'
+                    ? 'bg-[#D97706] text-white border-[#D97706]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                }`}
+              >
+                <span>{language === 'am' ? 'አዲስ መዝገብ / ከባር መረከብ' : 'Record Entry & Bar Returns'}</span>
+                {pendingBottleConfirmations.length > 0 && (
+                  <span className="rounded-md px-1.5 py-0.5 font-mono text-[10px] bg-amber-100 text-amber-900">
+                    {pendingBottleConfirmations.length}
+                  </span>
+                )}
+              </button>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                {language === 'am' ? 'ከቢራ አከፋፋዮች ያሉ ባዶ ሳጥኖች' : 'Open Beer Distributor Crates'}
-              </div>
-              <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-amber-700">
-                {crateSummary.distributorOpenCrates} {language === 'am' ? 'ሳጥን' : 'Crates'} ·{' '}
-                {crateSummary.distributorOpenBottles} {language === 'am' ? 'ጠርሙስ' : 'Bottles'}
-              </div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                {language === 'am' ? 'በሙሉ የተመለሱ መዝገቦች' : 'Completed Full Returns'}
-              </div>
-              <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-emerald-700">
-                {crateSummary.completedCount} / {db.bottleReturns.length}
-              </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-slate-700">
+              <span className="px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-900 font-semibold">
+                {language === 'am' ? 'ደንበኛ' : 'Cust'}: {crateSummary.customerOpenCrates}C / {crateSummary.customerOpenBottles}B
+              </span>
+              <span className="px-2.5 py-1 rounded-md bg-[#ECFDF5] border border-emerald-200 text-[#2E5A3D] font-semibold">
+                {language === 'am' ? 'አከፋፋይ' : 'Dist'}: {crateSummary.distributorOpenCrates}C / {crateSummary.distributorOpenBottles}B
+              </span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Record Empty Crate / Bottle Form */}
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          {crateSubTab === 'record' ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] max-w-2xl">
               <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
                 <Repeat className="w-5 h-5 text-amber-600" />
                 <div>
@@ -1321,18 +1423,21 @@ export const StoreModule: React.FC = () => {
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          const res = confirmBottleReturn(entry.id);
-                          setFeedback({
-                            ok: res.ok,
-                            text: res.ok
-                              ? language === 'am'
-                                ? `${entry.quantity} ${entry.unit} ${entry.itemName} መመለሱ ተረጋግጧል።`
-                                : `Confirmed receipt of ${entry.quantity} ${entry.unit} (${entry.itemName}).`
-                              : res.error ?? 'Error',
-                          });
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg cursor-pointer shrink-0 no-print"
+                        disabled={busyKey !== null}
+                        onClick={() =>
+                          runLocked(`confirm-bottle-${entry.id}`, () => {
+                            const res = confirmBottleReturn(entry.id);
+                            setFeedback({
+                              ok: res.ok,
+                              text: res.ok
+                                ? language === 'am'
+                                  ? `${entry.quantity} ${entry.unit} ${entry.itemName} መመለሱ ተረጋግጧል።`
+                                  : `Confirmed receipt of ${entry.quantity} ${entry.unit} (${entry.itemName}).`
+                                : res.error ?? 'Error',
+                            });
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer shrink-0 no-print"
                       >
                         <Check className="w-3.5 h-3.5" />
                         <span>{language === 'am' ? 'ተረከብ' : 'Confirm'}</span>
@@ -1456,15 +1561,15 @@ export const StoreModule: React.FC = () => {
 
                 <button
                   type="submit"
-                  className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer transition-colors"
+                  disabled={busyKey !== null}
+                  className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer transition-colors"
                 >
                   {language === 'am' ? 'በባዶ ሳጥን መዝገብ አስገባ' : 'Record Crate / Bottle Entry'}
                 </button>
               </form>
             </div>
-
-            {/* Empty Crates & Bottles Ledger Table */}
-            <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
               <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-bold text-slate-900">
@@ -1495,6 +1600,28 @@ export const StoreModule: React.FC = () => {
                         }`}
                       >
                         {language === 'am' ? tab.am : tab.en}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1 no-print">
+                    {(
+                      [
+                        { id: 'ALL', en: 'All Units', am: 'ሁሉም መለኪያ' },
+                        { id: 'Bottle', en: 'Single Bottles', am: 'ነጠላ ጠርሙስ' },
+                        { id: 'Crate', en: 'Crates', am: 'ሳጥን' },
+                      ] as const
+                    ).map((uTab) => (
+                      <button
+                        key={uTab.id}
+                        type="button"
+                        onClick={() => setBottleUnitFilter(uTab.id)}
+                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors ${
+                          bottleUnitFilter === uTab.id
+                            ? 'bg-[#4D7C5B] text-white border-[#4D7C5B]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50'
+                        }`}
+                      >
+                        {language === 'am' ? uTab.am : uTab.en}
                       </button>
                     ))}
                   </div>
@@ -1627,41 +1754,47 @@ export const StoreModule: React.FC = () => {
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      const r = updateBottleReturnProgress({
-                                        entryId: b.id,
-                                        action: 'partial',
-                                      });
-                                      setFeedback({
-                                        ok: r.ok,
-                                        text: r.ok
-                                          ? language === 'am'
-                                            ? `${b.itemName} (${b.partyName}) በከፊል ተመልሷል።`
-                                            : `Marked partial return for ${b.partyName} (${b.itemName}).`
-                                          : r.error ?? 'Error',
-                                      });
-                                    }}
-                                    className="px-2.5 py-1 bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 font-bold rounded cursor-pointer whitespace-nowrap"
+                                    disabled={busyKey !== null}
+                                    onClick={() =>
+                                      runLocked(`bottle-part-${b.id}`, () => {
+                                        const r = updateBottleReturnProgress({
+                                          entryId: b.id,
+                                          action: 'partial',
+                                        });
+                                        setFeedback({
+                                          ok: r.ok,
+                                          text: r.ok
+                                            ? language === 'am'
+                                              ? `${b.itemName} (${b.partyName}) በከፊል ተመልሷል።`
+                                              : `Marked partial return for ${b.partyName} (${b.itemName}).`
+                                            : r.error ?? 'Error',
+                                        });
+                                      })
+                                    }
+                                    className="px-2.5 py-1 bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 disabled:opacity-50 font-bold rounded cursor-pointer whitespace-nowrap"
                                   >
                                     {language === 'am' ? 'ተመለሰ በከፊል' : 'Partial Return'}
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      const r = updateBottleReturnProgress({
-                                        entryId: b.id,
-                                        action: 'full',
-                                      });
-                                      setFeedback({
-                                        ok: r.ok,
-                                        text: r.ok
-                                          ? language === 'am'
-                                            ? `${b.itemName} (${b.partyName}) በሙሉ ተመልሷል።`
-                                            : `Marked full return for ${b.partyName} (${b.itemName}).`
-                                          : r.error ?? 'Error',
-                                      });
-                                    }}
-                                    className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded cursor-pointer whitespace-nowrap"
+                                    disabled={busyKey !== null}
+                                    onClick={() =>
+                                      runLocked(`bottle-full-${b.id}`, () => {
+                                        const r = updateBottleReturnProgress({
+                                          entryId: b.id,
+                                          action: 'full',
+                                        });
+                                        setFeedback({
+                                          ok: r.ok,
+                                          text: r.ok
+                                            ? language === 'am'
+                                              ? `${b.itemName} (${b.partyName}) በሙሉ ተመልሷል።`
+                                              : `Marked full return for ${b.partyName} (${b.itemName}).`
+                                            : r.error ?? 'Error',
+                                        });
+                                      })
+                                    }
+                                    className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold rounded cursor-pointer whitespace-nowrap"
                                   >
                                     {language === 'am' ? 'ተመለሰ በሙሉ' : 'Full Return'}
                                   </button>
@@ -1676,17 +1809,16 @@ export const StoreModule: React.FC = () => {
                 </table>
               </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
       {/* =================================================================== */}
-      {/* TASK 4 PART B: FIXED ASSETS REGISTER (ቋሚ ንብረቶች መዝገብ)             */}
+      {/* TASK 5: FIXED ASSETS REGISTER (fixed_assets)                        */}
       {/* =================================================================== */}
-      {currentTask === 'reconcile_assets' && (
-        <div className="space-y-6">
-          {/* Fixed Assets Summary Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {currentTask === 'fixed_assets' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 {language === 'am' ? 'ጠቅላላ የተመዘገቡ ንብረቶች' : 'Total Registered Assets'}
@@ -1985,7 +2117,8 @@ export const StoreModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
+                  disabled={busyKey !== null}
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {language === 'am' ? 'ጥያቄ ላክ' : 'Send Request'}
                 </button>
@@ -2177,7 +2310,8 @@ export const StoreModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] text-white font-bold rounded-lg cursor-pointer"
+                  disabled={busyKey !== null}
+                  className="px-4 py-2 bg-[#4D7C5B] hover:bg-[#2E5A3D] disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {language === 'am' ? 'ንብረቱን መዝግብ' : 'Save Fixed Asset'}
                 </button>
@@ -2284,7 +2418,8 @@ export const StoreModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
+                  disabled={busyKey !== null}
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {language === 'am' ? 'አዘምን' : 'Save Update'}
                 </button>

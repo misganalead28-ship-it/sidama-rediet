@@ -38,6 +38,7 @@ import {
   InventoryCategory,
   InventoryItem,
   IssueDepartment,
+  JebenaBatchEntry,
   KitchenBonoOrder,
   Language,
   LoanType,
@@ -47,9 +48,11 @@ import {
   PaymentMethod,
   PayrollAdjustment,
   PayrollRun,
+  PermissionCapabilityKey,
   PosBill,
   PosOrder,
   RequisitionTarget,
+  RolePermissionConfig,
   StaffLoan,
   StockMovement,
   StockRequisition,
@@ -96,6 +99,7 @@ import {
   toEmployeePayload,
   toFinanceSubmissionPayload,
   toInventoryPayload,
+  toJebenaBatchPayload,
   toKitchenBonoPayload,
   toLoanPayload,
   toMenuItemPayload,
@@ -104,6 +108,7 @@ import {
   toPosBillPayload,
   toPosOrderPayload,
   toRequisitionPayload,
+  toRolePermissionPayload,
   toStorePurchasePayload,
   toStoreReconciliationPayload,
   toSystemUserPayload,
@@ -112,9 +117,77 @@ import {
   wipeTestDataFromFirestore,
 } from '../utils/firestoreSync';
 import { computePayrollLine, round2 } from '../utils/payrollTax';
+import {
+  buildDefaultRolePermissionConfigs,
+  DEFAULT_ROLE_PASSWORDS,
+  findActiveWaiterById,
+  hasDuplicatePaymentReference,
+  hashPasswordSaltedSha256,
+  isHighValueBonoEntry,
+  resolveActiveWaiters,
+  resolveEffectivePermissions,
+  verifyPasswordSaltedSha256,
+} from '../utils/staffHelpers';
 
 const OPS_LOCAL_CACHE_KEY = 'srh_ops_cache_v6';
 const PREFS_STORAGE_KEY = 'srh_hotel_prefs_v5';
+const ROLE_PERMS_CACHE_KEY = 'srh_role_permissions_v1';
+
+function loadRolePermissionsCache(): RolePermissionConfig[] {
+  try {
+    const raw = localStorage.getItem(ROLE_PERMS_CACHE_KEY);
+    if (!raw) return buildDefaultRolePermissionConfigs();
+    const parsed = JSON.parse(raw) as RolePermissionConfig[];
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return buildDefaultRolePermissionConfigs();
+    }
+    const defaults = buildDefaultRolePermissionConfigs();
+    const byRole = new Map(parsed.map((r) => [r.role, r]));
+    return defaults.map((d) => {
+      const saved = byRole.get(d.role);
+      if (!saved) return d;
+      return {
+        ...d,
+        ...saved,
+        capabilities: { ...d.capabilities, ...(saved.capabilities ?? {}) },
+      };
+    });
+  } catch {
+    return buildDefaultRolePermissionConfigs();
+  }
+}
+
+function saveRolePermissionsCache(items: RolePermissionConfig[]): void {
+  try {
+    localStorage.setItem(ROLE_PERMS_CACHE_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function mergeRolePermissionLists(
+  base: RolePermissionConfig[],
+  incoming?: RolePermissionConfig[] | null
+): RolePermissionConfig[] {
+  const defaults = base.length > 0 ? base : buildDefaultRolePermissionConfigs();
+  if (!incoming || incoming.length === 0) return defaults;
+  const byRole = new Map(incoming.map((r) => [r.role, r]));
+  return defaults.map((def) => {
+    const upd = byRole.get(def.role);
+    if (!upd) return def;
+    return {
+      ...def,
+      ...upd,
+      modules: Array.isArray(upd.modules) && upd.modules.length > 0 ? upd.modules : def.modules,
+      capabilities: { ...def.capabilities, ...(upd.capabilities ?? {}) },
+      passwordHash: upd.passwordHash ?? def.passwordHash,
+      passwordCustomized:
+        typeof upd.passwordCustomized === 'boolean'
+          ? upd.passwordCustomized
+          : def.passwordCustomized,
+    };
+  });
+}
 
 function normalizeStrictMenuItems(items: MenuItem[]): MenuItem[] {
   return items
@@ -450,6 +523,8 @@ interface ServerUserDto {
   role: UserRole;
   pinCode?: string;
   active: boolean;
+  customModules?: AppModule[];
+  customPermissions?: Partial<Record<PermissionCapabilityKey, boolean>>;
 }
 
 interface HotelContextValue {
@@ -608,6 +683,7 @@ interface HotelContextValue {
     recipe: MenuItem['recipe'];
   }) => { ok: boolean; error?: string };
   toggleMenuAvailability: (menuId: string) => void;
+  markMenuUnavailableToday: (menuId: string) => void;
   // 8-Module Operational Actions
   isDateLocked: (date: string) => boolean;
   createStorePurchase: (payload: {
@@ -670,6 +746,8 @@ interface HotelContextValue {
   submitCashierHandover: (payload: {
     date: string;
     notes?: string;
+    overrideReason?: string;
+    overrideBy?: string;
   }) => { ok: boolean; error?: string };
   receiveCashierHandover: (handoverId: string) => { ok: boolean; error?: string };
   createBonoAllocation: (payload: {
@@ -718,6 +796,15 @@ interface HotelContextValue {
     date: string;
     station: BonoStation;
     lines: Array<{ bonoValue: number; quantity: number }>;
+    openedBy: string;
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  acceptCarryoverRollover: (entryId: string) => { ok: boolean; error?: string };
+  recordJebenaBatch: (payload: {
+    date: string;
+    batchCount: number;
+    cupsEstimated?: number;
+    coffeeKgUsed?: number;
     notes?: string;
   }) => { ok: boolean; error?: string };
   recordBonoException: (payload: {
@@ -792,6 +879,13 @@ interface HotelContextValue {
   ) => Promise<{ ok: boolean; error?: string }>;
   deleteSystemUser: (id: string) => Promise<{ ok: boolean; error?: string }>;
   updateUserRole: (id: string, role: UserRole) => void;
+  saveRolePermissionConfig: (payload: {
+    role: UserRole;
+    active: boolean;
+    modules: AppModule[];
+    capabilities: Record<PermissionCapabilityKey, boolean>;
+    newPassword?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   restoreBackup: (backup: HotelDatabase) => void;
   wipeTestData: (scope: TestWipeScope) => Promise<{ deletedDocs: number }>;
 }
@@ -859,6 +953,8 @@ const EMPTY_DB: HotelDatabase = {
   payrollRuns: [],
   transactions: [],
   auditLogs: [],
+  rolePermissions: buildDefaultRolePermissionConfigs(),
+  jebenaBatches: [],
 };
 
 function mergeInventoryWithCsv(
@@ -938,7 +1034,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setHeaderTasksByModule((old) => ({ ...old, [moduleId]: tasks }));
       }
       const curTask = activeTaskByModuleRef.current[moduleId];
-      if (!curTask || !tasks.some((t) => t.id === curTask)) {
+      if (curTask !== '__summary__' && (!curTask || !tasks.some((t) => t.id === curTask))) {
         const nextId = defaultTaskId && tasks.some((t) => t.id === defaultTaskId)
           ? defaultTaskId
           : tasks[0]?.id ?? '';
@@ -1039,17 +1135,33 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => unsubscribe();
   }, [workspaceAttempt, authToken]);
 
-  const hydratePasswordWorkspace = async (token: string, loggedInUser: SystemUser) => {
+  const hydratePasswordWorkspace = async (
+    token: string,
+    loggedInUser: SystemUser,
+    loginRolePermissions?: RolePermissionConfig[]
+  ) => {
     setOpsHydrated(false);
     setWorkspaceReady(false);
     try {
-      const [stateRes, usersRes, csvItems] = await Promise.all([
-        fetch('/api/ops/state', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+      const isAdminSession =
         loggedInUser.role === 'owner' ||
         loggedInUser.role === 'manager' ||
         loggedInUser.role === 'audit' ||
-        loggedInUser.role === 'itadmin'
-          ? fetch('/api/auth/users', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+        loggedInUser.role === 'itadmin';
+
+      const [stateRes, usersRes, rolePermsRes, csvItems] = await Promise.all([
+        token && !token.startsWith('offline-')
+          ? fetch('/api/ops/state', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+          : Promise.resolve(null),
+        token && !token.startsWith('offline-')
+          ? fetch(isAdminSession ? '/api/auth/users' : '/api/auth/staff-directory', {
+              headers: { Authorization: `Bearer ${token}` },
+            }).catch(() => null)
+          : Promise.resolve(null),
+        token && !token.startsWith('offline-')
+          ? fetch('/api/auth/role-permissions', {
+              headers: { Authorization: `Bearer ${token}` },
+            }).catch(() => null)
           : Promise.resolve(null),
         loadHotelCatalogFromCsvs(true).catch(() => [] as InventoryItem[]),
       ]);
@@ -1063,6 +1175,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ? stateJson.state
         : localCached;
       const seed = createSeedDatabase();
+      const cachedRolePerms = loadRolePermissionsCache();
 
       let baseState: HotelDatabase;
       if (persisted && Array.isArray(persisted.inventory)) {
@@ -1123,12 +1236,16 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : seed.payrollRuns,
           transactions: cleanTx.length > 0 ? cleanTx : seed.transactions,
           auditLogs: Array.isArray(persisted.auditLogs) ? persisted.auditLogs : seed.auditLogs,
+          jebenaBatches: Array.isArray(persisted.jebenaBatches) ? persisted.jebenaBatches : [],
+          rolePermissions: mergeRolePermissionLists(cachedRolePerms, persisted.rolePermissions),
         };
       } else {
         baseState = {
           ...seed,
           inventory: mergeInventoryWithCsv(seed.inventory, csvItems),
           catalogHydrated: true,
+          jebenaBatches: [],
+          rolePermissions: cachedRolePerms,
         };
       }
 
@@ -1144,10 +1261,25 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             phone: su.phone,
             role: su.role,
             ...(su.pinCode ? { pinCode: su.pinCode } : {}),
+            ...(Array.isArray(su.customModules) ? { customModules: su.customModules } : {}),
+            ...(su.customPermissions ? { customPermissions: su.customPermissions } : {}),
             active: su.active,
           }));
           baseState = { ...baseState, users: mergedUsers };
         }
+      }
+
+      let serverRolePerms: RolePermissionConfig[] | null = loginRolePermissions ?? null;
+      if (!serverRolePerms && rolePermsRes && rolePermsRes.ok) {
+        const rpJson = (await rolePermsRes.json()) as { rolePermissions?: RolePermissionConfig[] };
+        if (Array.isArray(rpJson.rolePermissions)) {
+          serverRolePerms = rpJson.rolePermissions;
+        }
+      }
+      if (serverRolePerms) {
+        const mergedRP = mergeRolePermissionLists(cachedRolePerms, serverRolePerms);
+        baseState = { ...baseState, rolePermissions: mergedRP };
+        saveRolePermissionsCache(mergedRP);
       }
 
       setDb(baseState);
@@ -1163,6 +1295,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (!authToken || !opsHydrated || firebaseUser) return;
     saveLocalOpsCache(db);
+    if (authToken.startsWith('offline-')) return;
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1188,7 +1321,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Automatically flush cached local state to server when connectivity returns
   useEffect(() => {
-    if (!authToken || !opsHydrated || firebaseUser) return;
+    if (!authToken || !opsHydrated || firebaseUser || authToken.startsWith('offline-')) return;
     const handleOnline = () => {
       const latest = loadLocalOpsCache() || dbRef.current;
       fetch('/api/ops/state', {
@@ -1214,15 +1347,32 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     password,
     role
   ) => {
+    const cleanUser = username.trim();
+    const cleanPass = password.trim();
+    if (!cleanUser || !cleanPass) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? 'እባክዎ የተጠቃሚ ስም እና የይለፍ ቃል ያስገቡ።'
+            : 'Please enter both username and password.',
+      };
+    }
+
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password, role }),
+        body: JSON.stringify({ username: cleanUser, password: cleanPass, role }),
       });
       const data = await res.json();
       if (!res.ok) {
-        return { ok: false, error: data.error || 'Invalid username or password.' };
+        return {
+          ok: false,
+          error:
+            data.error ||
+            'የተሳሳተ የተጠቃሚ ስም ወይም የይለፍ ቃል። / Invalid username or password.',
+        };
       }
       const u = data.user as ServerUserDto;
       const mappedUser: SystemUser = {
@@ -1233,18 +1383,124 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         email: u.email,
         phone: u.phone || '',
         role: u.role,
+        ...(Array.isArray(u.customModules) ? { customModules: u.customModules } : {}),
+        ...(u.customPermissions ? { customPermissions: u.customPermissions } : {}),
         active: u.active,
       };
+      const serverRPs = Array.isArray(data.rolePermissions)
+        ? (data.rolePermissions as RolePermissionConfig[])
+        : undefined;
       setAuthToken(data.token);
       setServerUser(mappedUser);
       setAuthRole(u.role);
       setAuthError(null);
       setTerminalSessionUserId(null);
       setPrefs((p) => ({ ...p, activeUserId: u.id }));
-      await hydratePasswordWorkspace(data.token, mappedUser);
+      await hydratePasswordWorkspace(data.token, mappedUser, serverRPs);
       return { ok: true };
     } catch {
-      return { ok: false, error: 'Unable to reach authentication server.' };
+      // Offline network failure ONLY: check cached role_permissions verifiers and defaults
+      const cachedRPs = loadRolePermissionsCache();
+      const cachedOps = loadLocalOpsCache();
+      const seed = createSeedDatabase();
+      const cachedUsers =
+        cachedOps && Array.isArray(cachedOps.users) && cachedOps.users.length > 0
+          ? cachedOps.users
+          : seed.users;
+      const cleanLower = cleanUser.toLowerCase();
+
+      let offlineUser: SystemUser | null = null;
+      let disabledMatch = false;
+
+      if (cleanLower === 'hotel') {
+        for (const rp of cachedRPs) {
+          if (rp.passwordHash && (await verifyPasswordSaltedSha256(cleanPass, rp.passwordHash))) {
+            if (!rp.active) {
+              disabledMatch = true;
+              break;
+            }
+            const candidate = cachedUsers.find((cu) => cu.role === rp.role);
+            if (candidate && !candidate.active) {
+              disabledMatch = true;
+              break;
+            }
+            offlineUser = candidate ?? {
+              id: `usr-${rp.role}`,
+              username: rp.role,
+              name: rp.label,
+              amharicName: rp.amharicLabel,
+              email: `${rp.role}@sidamarediethotel.et`,
+              phone: '',
+              role: rp.role,
+              active: true,
+            };
+            break;
+          }
+        }
+        if (!offlineUser && !disabledMatch) {
+          const priority: UserRole[] = [
+            'owner',
+            'manager',
+            'cashier',
+            'storekeeper',
+            'barman',
+            'kitchen',
+            'finance',
+            'audit',
+            'waiter',
+          ];
+          for (const r of priority) {
+            if (cleanPass !== DEFAULT_ROLE_PASSWORDS[r]) continue;
+            const rp = cachedRPs.find((item) => item.role === r);
+            if (rp?.passwordCustomized) continue;
+            if (rp && !rp.active) {
+              disabledMatch = true;
+              break;
+            }
+            const candidate = cachedUsers.find((cu) => cu.role === r);
+            if (candidate && !candidate.active) {
+              disabledMatch = true;
+              break;
+            }
+            offlineUser = candidate ?? {
+              id: `usr-${r}`,
+              username: r,
+              name: rp?.label || r,
+              amharicName: rp?.amharicLabel || r,
+              email: `${r}@sidamarediethotel.et`,
+              phone: '',
+              role: r,
+              active: true,
+            };
+            break;
+          }
+        }
+      }
+
+      if (disabledMatch && !offlineUser) {
+        return {
+          ok: false,
+          error:
+            'ይህ ክፍል/ተጠቃሚ ታግዷል። / Access for this role or account is currently disabled.',
+        };
+      }
+      if (offlineUser) {
+        const offlineToken = `offline-${offlineUser.id}-${Date.now()}`;
+        setAuthToken(offlineToken);
+        setServerUser(offlineUser);
+        setAuthRole(offlineUser.role);
+        setAuthError(null);
+        setTerminalSessionUserId(null);
+        setPrefs((p) => ({ ...p, activeUserId: offlineUser!.id }));
+        await hydratePasswordWorkspace(offlineToken, offlineUser, cachedRPs);
+        return { ok: true };
+      }
+
+      return {
+        ok: false,
+        error:
+          'የተሳሳተ የተጠቃሚ ስም ወይም የይለፍ ቃል / Unable to reach auth server.',
+      };
     }
   };
 
@@ -1387,6 +1643,13 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 role: (data.role as UserRole) ?? 'cashier',
                 phone: String(data.phone ?? ''),
                 pinCode: data.pinCode ? String(data.pinCode) : undefined,
+                customModules: Array.isArray(data.customModules)
+                  ? (data.customModules as AppModule[])
+                  : undefined,
+                customPermissions:
+                  data.customPermissions && typeof data.customPermissions === 'object'
+                    ? (data.customPermissions as Partial<Record<PermissionCapabilityKey, boolean>>)
+                    : undefined,
                 active: Boolean(data.active ?? true),
               } satisfies SystemUser];
             })
@@ -1398,6 +1661,78 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         (err) => {
           try {
             handleFirestoreError(err, OperationType.GET, 'system_users');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('role_permissions', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: (data.role as UserRole) ?? (d.id as UserRole),
+              role: (data.role as UserRole) ?? (d.id as UserRole),
+              label: String(data.label ?? d.id),
+              amharicLabel: String(data.amharicLabel ?? d.id),
+              active: Boolean(data.active ?? true),
+              modules: Array.isArray(data.modules) ? (data.modules as AppModule[]) : [],
+              capabilities:
+                data.capabilities && typeof data.capabilities === 'object'
+                  ? (data.capabilities as Record<PermissionCapabilityKey, boolean>)
+                  : ({} as Record<PermissionCapabilityKey, boolean>),
+              passwordHash: data.passwordHash ? String(data.passwordHash) : undefined,
+              passwordCustomized: Boolean(data.passwordCustomized ?? false),
+              updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+              updatedAt: tsToIso(data.updatedAt),
+            } satisfies RolePermissionConfig;
+          });
+          if (rows.length > 0) {
+            const merged = mergeRolePermissionLists(loadRolePermissionsCache(), rows);
+            saveRolePermissionsCache(merged);
+            setDb((prev) => ({ ...prev, rolePermissions: merged }));
+          }
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'role_permissions');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        buildScopedQuery('jebena_batches', workspaceOwnerUid),
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id ?? d.id),
+                date: String(data.date ?? ''),
+                batchCount: Number(data.batchCount ?? 0),
+                cupsEstimated:
+                  typeof data.cupsEstimated === 'number' ? Number(data.cupsEstimated) : undefined,
+                coffeeKgUsed:
+                  typeof data.coffeeKgUsed === 'number' ? Number(data.coffeeKgUsed) : undefined,
+                notes: data.notes ? String(data.notes) : undefined,
+                recordedBy: String(data.recordedBy ?? ''),
+                createdAt: tsToIso(data.createdAt),
+              } satisfies JebenaBatchEntry;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setDb((prev) => ({ ...prev, jebenaBatches: rows }));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, 'jebena_batches');
           } catch (wrapped) {
             setFatalError(wrapped as Error);
           }
@@ -1432,6 +1767,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 station: category === 'Coffee Only' ? 'jebena_buna' : station,
                 price: Number(data.price ?? 0),
                 available: Boolean(data.available ?? true),
+                unavailableDate: data.unavailableDate ? String(data.unavailableDate) : undefined,
                 recipe: Array.isArray(data.recipe) ? data.recipe : [],
               } satisfies MenuItem;
             })
@@ -1953,6 +2289,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     : undefined,
                 cashierName: String(data.cashierName ?? ''),
                 notes: data.notes ? String(data.notes) : undefined,
+                openBonoCount:
+                  typeof data.openBonoCount === 'number' ? Number(data.openBonoCount) : undefined,
+                overrideReason: data.overrideReason ? String(data.overrideReason) : undefined,
+                overrideBy: data.overrideBy ? String(data.overrideBy) : undefined,
                 status: (data.status as CashierHandover['status']) ?? 'Submitted to Finance',
                 receivedBy: data.receivedBy ? String(data.receivedBy) : undefined,
                 receivedDate: data.receivedDate ? String(data.receivedDate) : undefined,
@@ -2026,6 +2366,13 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 exceptionType: data.exceptionType as BonoExceptionType | undefined,
                 notes: data.notes ? String(data.notes) : undefined,
                 transactionId: data.transactionId ? String(data.transactionId) : undefined,
+                carryover: typeof data.carryover === 'boolean' ? data.carryover : undefined,
+                carryoverAccepted:
+                  typeof data.carryoverAccepted === 'boolean' ? data.carryoverAccepted : undefined,
+                highValueAlert:
+                  typeof data.highValueAlert === 'boolean' ? data.highValueAlert : undefined,
+                openedBy: data.openedBy ? String(data.openedBy) : undefined,
+                openedAt: data.openedAt ? String(data.openedAt) : undefined,
                 createdBy: String(data.createdBy ?? ''),
                 acceptedBy: data.acceptedBy ? String(data.acceptedBy) : undefined,
                 acceptedAt: data.acceptedAt ? String(data.acceptedAt) : undefined,
@@ -2287,10 +2634,13 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isAdminUser = Boolean(isAdminAccount && !isTerminalRoleLocked);
 
-  const permissions = ROLE_PERMISSIONS[activeUser.role] ?? ROLE_PERMISSIONS.owner;
+  const permissions = useMemo(
+    () => resolveEffectivePermissions(activeUser, db.rolePermissions),
+    [activeUser, db.rolePermissions]
+  );
 
   useEffect(() => {
-    if (!permissions.modules.includes(activeModule)) {
+    if (permissions.modules.length > 0 && !permissions.modules.includes(activeModule)) {
       setActiveModule(permissions.modules[0]);
     }
   }, [activeUser.role, permissions.modules, activeModule]);
@@ -2655,6 +3005,23 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ok: false,
         error: `Duplicate invoice "${payload.invoiceNumber}" already recorded for ${target.name}.`,
       };
+    }
+    if (payload.postToFinance) {
+      const dupBank = hasDuplicatePaymentReference(
+        payload.invoiceNumber,
+        payload.paymentMethod ?? 'Bank Transfer',
+        db.transactions,
+        db.bonoHandoverEntries
+      );
+      if (dupBank.duplicate) {
+        return {
+          ok: false,
+          error:
+            prefs.language === 'am'
+              ? `ተደጋጋሚ የባንክ / ቴሌብር ማጣቀሻ ቁጥር (${payload.invoiceNumber})፦ ${dupBank.existingSource}`
+              : `Duplicate Bank / Telebirr reference "${payload.invoiceNumber}" already used in ${dupBank.existingSource}.`,
+        };
+      }
     }
 
     const oldQty = target.quantity;
@@ -3344,10 +3711,11 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!items || items.length === 0) return { ok: false, error: 'Add at least one menu item.' };
 
     const nowIso = new Date().toISOString();
+    const todayIso = getTodayISO();
     const ticketItems: OrderTicketItem[] = [];
     for (const line of items) {
       const menu = db.menuItems.find((m) => m.id === line.menuItemId);
-      if (!menu || !menu.available || line.quantity <= 0) continue;
+      if (!menu || !menu.available || menu.unavailableDate === todayIso || line.quantity <= 0) continue;
       ticketItems.push({
         id: sanitizeId(`tkt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
         menuItemId: menu.id,
@@ -4056,6 +4424,65 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  const markMenuUnavailableToday: HotelContextValue['markMenuUnavailableToday'] = (menuId) => {
+    if (!isAuthenticated) return;
+    const item = db.menuItems.find((m) => m.id === menuId);
+    if (!item) return;
+    const today = getTodayISO();
+    const isCurrentlyUnavailableToday = item.unavailableDate === today;
+    const nextItem: MenuItem = {
+      ...item,
+      available: isCurrentlyUnavailableToday ? true : item.available,
+      unavailableDate: isCurrentlyUnavailableToday ? undefined : today,
+    };
+    const log = createAuditLog(
+      'Menu',
+      'UPDATE',
+      `Marked ${item.name} (${item.code}) as ${
+        nextItem.unavailableDate === today ? `Unavailable Today (${today})` : 'Available Today'
+      }`
+    );
+
+    const nextMenuItems = db.menuItems.map((m) => (m.id === menuId ? nextItem : m));
+    const nextDbState: HotelDatabase = {
+      ...db,
+      menuItems: nextMenuItems,
+      auditLogs: [log, ...db.auditLogs],
+    };
+
+    setDb(nextDbState);
+
+    if (authToken && !firebaseUser && !authToken.startsWith('offline-')) {
+      fetch('/api/ops/state', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ state: nextDbState }),
+      }).catch(() => {});
+    }
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'menu_items', sanitizeId(menuId)),
+              toMenuItemPayload(nextItem, workspaceOwnerUid)
+            ),
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'audit_logs', log.id),
+              toAuditPayload(log, workspaceOwnerUid)
+            ),
+        ],
+        `menu_items/${menuId}`
+      );
+      syncPublicMenuCatalog(nextMenuItems, workspaceOwnerUid).catch(() => {});
+    }
+  };
+
   // =========================================================================
   // 8-Module Operational Workflows
   // =========================================================================
@@ -4066,6 +4493,23 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!item) return { ok: false, error: 'Inventory item not found.' };
     if (payload.quantity <= 0 || payload.unitCost <= 0) {
       return { ok: false, error: 'Quantity and unit cost must be greater than zero.' };
+    }
+    if (payload.postExpenseToFinance) {
+      const dupBank = hasDuplicatePaymentReference(
+        payload.invoiceNumber,
+        payload.paymentMethod ?? 'Cash',
+        db.transactions,
+        db.bonoHandoverEntries
+      );
+      if (dupBank.duplicate) {
+        return {
+          ok: false,
+          error:
+            prefs.language === 'am'
+              ? `ተደጋጋሚ የባንክ / ቴሌብር ማጣቀሻ ቁጥር (${payload.invoiceNumber?.trim()})፦ ${dupBank.existingSource}`
+              : `Duplicate Bank / Telebirr reference "${payload.invoiceNumber?.trim()}" already used in ${dupBank.existingSource}.`,
+        };
+      }
     }
 
     const totalCost = round2(payload.quantity * payload.unitCost);
@@ -4602,6 +5046,22 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const nowIso = new Date().toISOString();
     const bonoRef = sale.bonoNumber || sale.id.toUpperCase();
+    const dupRef = hasDuplicatePaymentReference(
+      bonoRef,
+      paymentMethod,
+      db.transactions,
+      db.bonoHandoverEntries,
+      sale.id
+    );
+    if (dupRef.duplicate) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ተደጋጋሚ የባንክ / ቴሌብር ማጣቀሻ ቁጥር (${bonoRef})፦ ${dupRef.existingSource}`
+            : `Duplicate Bank / Telebirr reference "${bonoRef}" already used in ${dupRef.existingSource}.`,
+      };
+    }
     const txId = sanitizeId(`tx-bar-${Date.now()}`);
     const tx: FinancialTransaction = {
       id: txId,
@@ -4953,6 +5413,22 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : `Date ${txDate} is locked after Finance handover. Ask Owner or Audit to unlock.`,
       };
     }
+    const dupRef = hasDuplicatePaymentReference(
+      bono.bonoNumber,
+      paymentMethod,
+      db.transactions,
+      db.bonoHandoverEntries,
+      bono.id
+    );
+    if (dupRef.duplicate) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ተደጋጋሚ የባንክ / ቴሌብር ማጣቀሻ ቁጥር (${bono.bonoNumber})፦ ${dupRef.existingSource}`
+            : `Duplicate Bank / Telebirr reference "${bono.bonoNumber}" already used in ${dupRef.existingSource}.`,
+      };
+    }
 
     const streamTitle =
       bono.ticketType === 'jebena_buna'
@@ -5172,6 +5648,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       bonoValue: averageValue,
       denominations: normalizedLines.length > 0 ? normalizedLines : undefined,
       startingCash: round2(startingCash),
+      highValueAlert: isHighValueBonoEntry(normalizedLines, averageValue),
       createdBy: activeUser.name,
       createdAt: new Date().toISOString(),
     };
@@ -5243,7 +5720,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }) => {
     if (!isAuthenticated || activeUser.role !== 'cashier') return { ok: false, error: 'Sign in as Cashier to issue bonos.' };
     if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
-    const waiter = db.users.find((user) => user.id === waiterId && user.active && user.role === 'waiter');
+    const waiter = findActiveWaiterById(waiterId, db.employees, db.users);
     if (!waiter) return { ok: false, error: 'Select an active waiter.' };
 
     const stockByDenom = computeCashierBonoStockByDenom(db.bonoHandoverEntries, activeUser.id);
@@ -5308,6 +5785,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       bonoQuantity: totalQty,
       bonoValue: avgValue,
       denominations: normalizedLines,
+      highValueAlert: isHighValueBonoEntry(normalizedLines, avgValue),
       createdBy: activeUser.name,
       createdAt: new Date().toISOString(),
     };
@@ -5346,7 +5824,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!Number.isFinite(collectedCash) || collectedCash < 0) {
       return { ok: false, error: 'Enter a valid non-negative collected cash amount.' };
     }
-    const waiter = db.users.find((user) => user.id === waiterId && user.active && user.role === 'waiter');
+    const waiter = findActiveWaiterById(waiterId, db.employees, db.users);
     if (!waiter) return { ok: false, error: 'Select an active waiter.' };
 
     const heldByDenom = computeWaiterBonoStockByDenom(db.bonoHandoverEntries, activeUser.id, waiterId);
@@ -5463,6 +5941,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       variance,
       varianceReason: variance === 0 ? undefined : varianceReason,
       transactionId: txId,
+      highValueAlert: isHighValueBonoEntry(settlementLines, weightedBonoValue),
       createdBy: activeUser.name,
       createdAt: nowIso,
     };
@@ -5518,7 +5997,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, error: 'Sign in as Cashier to replenish waiter bonos.' };
     }
     if (isDateLocked(date)) return { ok: false, error: `Date ${date} is locked.` };
-    const waiter = db.users.find((u) => u.id === waiterId && u.active && u.role === 'waiter');
+    const waiter = findActiveWaiterById(waiterId, db.employees, db.users);
     if (!waiter) return { ok: false, error: 'Select an active waiter.' };
 
     const normalizedLines = normalizeDenominationLines(lines);
@@ -5538,6 +6017,22 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       : 'replenish_cash';
     if (isCredit && !creditParty?.trim()) {
       return { ok: false, error: 'Approved Credit Party / Company name is required for Credit Replenishment.' };
+    }
+
+    const dupRef = hasDuplicatePaymentReference(
+      voucherRef,
+      paymentMethod,
+      db.transactions,
+      db.bonoHandoverEntries
+    );
+    if (dupRef.duplicate) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ተደጋጋሚ የባንክ / ቴሌብር ማጣቀሻ ቁጥር (${voucherRef?.trim()})፦ ${dupRef.existingSource}`
+            : `Duplicate Bank / Telebirr reference "${voucherRef?.trim()}" already used in ${dupRef.existingSource}.`,
+      };
     }
 
     const nowIso = new Date().toISOString();
@@ -5586,6 +6081,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       voucherRef: voucherRef?.trim() || undefined,
       notes: notes?.trim() || undefined,
       transactionId: txId,
+      highValueAlert: isHighValueBonoEntry(normalizedLines, avgValue),
       createdBy: activeUser.name,
       createdAt: nowIso,
     };
@@ -5636,8 +6132,8 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (fromWaiterId === toWaiterId) {
       return { ok: false, error: 'Select a different incoming shift waiter for rollover.' };
     }
-    const fromWaiter = db.users.find((u) => u.id === fromWaiterId && u.active);
-    const toWaiter = db.users.find((u) => u.id === toWaiterId && u.active);
+    const fromWaiter = findActiveWaiterById(fromWaiterId, db.employees, db.users);
+    const toWaiter = findActiveWaiterById(toWaiterId, db.employees, db.users);
     if (!fromWaiter || !toWaiter) {
       return { ok: false, error: 'Both outgoing and incoming waiters must be active.' };
     }
@@ -5677,7 +6173,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       bonoValue: avgValue,
       denominations: normalizedLines,
       expectedCash: faceValue,
-      notes: notes?.trim() || 'Unpaid table open order bono rollover',
+      carryover: true,
+      carryoverAccepted: false,
+      highValueAlert: isHighValueBonoEntry(normalizedLines, avgValue),
+      notes: notes?.trim() || 'Carryover: Unpaid table open order bono rollover',
       createdBy: activeUser.name,
       createdAt: new Date().toISOString(),
     };
@@ -5685,7 +6184,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const log = createAuditLog(
       'Cashier',
       'TRANSFER',
-      `Shift Rollover: ${fromWaiter.name} transferred ${formatDenominationSummary(normalizedLines)} (${formatETB(faceValue)}) to ${toWaiter.name}`
+      `Shift Carryover: ${fromWaiter.name} transferred ${formatDenominationSummary(normalizedLines)} (${formatETB(faceValue)}) to ${toWaiter.name} (Pending incoming confirmation)`
     );
 
     setDb((prev) => ({
@@ -5711,10 +6210,60 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { ok: true };
   };
 
+  const acceptCarryoverRollover: HotelContextValue['acceptCarryoverRollover'] = (entryId) => {
+    if (
+      !isAuthenticated ||
+      !['cashier', 'owner', 'manager', 'audit', 'itadmin'].includes(activeUser.role)
+    ) {
+      return { ok: false, error: 'Sign in as Cashier or Management to confirm carryover receipt.' };
+    }
+    const entry = db.bonoHandoverEntries.find((item) => item.id === entryId);
+    if (!entry || entry.eventType !== 'shift_rollover' || entry.carryoverAccepted) {
+      return { ok: false, error: 'Carryover entry not found or already confirmed.' };
+    }
+    const acceptedAt = new Date().toISOString();
+    const denomText = formatDenominationSummary(getEntryDenominations(entry));
+    const log = createAuditLog(
+      'Cashier',
+      'APPROVE',
+      `${activeUser.name} confirmed Carryover receipt from ${entry.waiterName} -> ${entry.targetWaiterName} (${denomText})`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      bonoHandoverEntries: prev.bonoHandoverEntries.map((item) =>
+        item.id === entryId
+          ? { ...item, carryoverAccepted: true, acceptedBy: activeUser.name, acceptedAt }
+          : item
+      ),
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.update(doc(firestoreDb, 'bono_handover_entries', sanitizeId(entryId)), {
+              carryoverAccepted: true,
+              acceptedBy: activeUser.name,
+              acceptedAt,
+              updatedAt: serverTimestamp(),
+            }),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `bono_handover_entries/${entryId}`
+      );
+    }
+
+    return { ok: true };
+  };
+
   const recordDropBoxCount: HotelContextValue['recordDropBoxCount'] = ({
     date,
     station,
     lines,
+    openedBy,
     notes,
   }) => {
     if (
@@ -5722,6 +6271,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       !['owner', 'manager', 'audit', 'cashier', 'itadmin'].includes(activeUser.role)
     ) {
       return { ok: false, error: 'Only Administration, Owner, Manager, or Cashier can record Locked Drop Box counts.' };
+    }
+    const resolvedOpenedBy = (openedBy || activeUser.name).trim();
+    if (!resolvedOpenedBy) {
+      return { ok: false, error: 'Enter who opened the Drop Box seal ("Opened By").' };
     }
     const normalizedLines = normalizeDenominationLines(lines);
     if (normalizedLines.length === 0) {
@@ -5732,6 +6285,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const avgValue = totalQty > 0 ? round2(faceValue / totalQty) : 0;
     const entryId = sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
     const primaryCashier = db.users.find((u) => u.active && u.role === 'cashier') ?? activeUser;
+    const openedAt = new Date().toISOString();
 
     const entry: BonoHandoverEntry = {
       id: entryId,
@@ -5746,15 +6300,18 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       expectedCash: faceValue,
       collectedCash: faceValue,
       station,
+      openedBy: resolvedOpenedBy,
+      openedAt,
+      highValueAlert: isHighValueBonoEntry(normalizedLines, avgValue),
       notes: notes?.trim() || `${station} Locked Drop Box Physical Count`,
       createdBy: activeUser.name,
-      createdAt: new Date().toISOString(),
+      createdAt: openedAt,
     };
 
     const log = createAuditLog(
       'Audit',
       'CREATE',
-      `Locked Drop Box Count [${station}]: ${formatDenominationSummary(normalizedLines)} (${formatETB(faceValue)}) counted by ${activeUser.name}`
+      `Drop Box Seal Count [${station}]: ${formatDenominationSummary(normalizedLines)} (${formatETB(faceValue)}) opened by ${resolvedOpenedBy} @ ${openedAt}`
     );
 
     setDb((prev) => ({
@@ -5774,6 +6331,63 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (b) => b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
         ],
         `bono_handover_entries/${entry.id}`
+      );
+    }
+
+    return { ok: true };
+  };
+
+  const recordJebenaBatch: HotelContextValue['recordJebenaBatch'] = ({
+    date,
+    batchCount,
+    cupsEstimated,
+    coffeeKgUsed,
+    notes,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
+    const cleanBatches = Math.floor(Number(batchCount) || 0);
+    if (cleanBatches <= 0) {
+      return { ok: false, error: 'Enter at least 1 brewed Jebena pot/batch.' };
+    }
+    const batchDate = date || getTodayISO();
+    const entry: JebenaBatchEntry = {
+      id: sanitizeId(`jbn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+      date: batchDate,
+      batchCount: cleanBatches,
+      cupsEstimated:
+        typeof cupsEstimated === 'number' && cupsEstimated > 0
+          ? Math.floor(cupsEstimated)
+          : cleanBatches * 8,
+      coffeeKgUsed:
+        typeof coffeeKgUsed === 'number' && coffeeKgUsed > 0 ? round2(coffeeKgUsed) : undefined,
+      notes: notes?.trim() || undefined,
+      recordedBy: activeUser.name,
+      createdAt: new Date().toISOString(),
+    };
+    const log = createAuditLog(
+      'Kitchen',
+      'CREATE',
+      `Jebena Buna Batch Log (${batchDate}): ${entry.batchCount} Jebena pot(s), est. ${entry.cupsEstimated ?? 0} cups${entry.coffeeKgUsed ? `, ${entry.coffeeKgUsed} kg coffee` : ''}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      jebenaBatches: [entry, ...(prev.jebenaBatches ?? [])],
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'jebena_batches', entry.id),
+              toJebenaBatchPayload(entry, workspaceOwnerUid, true)
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `jebena_batches/${entry.id}`
       );
     }
 
@@ -5799,7 +6413,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ? round2(amount)
         : computeLinesFaceValue(normalizedLines);
     const avgValue = totalQty > 0 ? round2(faceValue / totalQty) : faceValue;
-    const waiter = waiterId ? db.users.find((u) => u.id === waiterId) : undefined;
+    const waiter = waiterId ? findActiveWaiterById(waiterId, db.employees, db.users) : undefined;
     const primaryCashier = db.users.find((u) => u.active && u.role === 'cashier') ?? activeUser;
     const entryId = sanitizeId(`bho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
 
@@ -5819,6 +6433,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       variance: faceValue,
       station,
       exceptionType,
+      highValueAlert: isHighValueBonoEntry(normalizedLines, avgValue),
       notes: notes.trim(),
       createdBy: activeUser.name,
       createdAt: new Date().toISOString(),
@@ -5853,7 +6468,12 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { ok: true };
   };
 
-  const submitCashierHandover: HotelContextValue['submitCashierHandover'] = ({ date, notes }) => {
+  const submitCashierHandover: HotelContextValue['submitCashierHandover'] = ({
+    date,
+    notes,
+    overrideReason,
+    overrideBy,
+  }) => {
     if (!isAuthenticated) return { ok: false, error: 'Not signed in.' };
     if (isDateLocked(date)) {
       return {
@@ -5864,6 +6484,27 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : `Date ${date} is already locked after Finance handover acceptance.`,
       };
     }
+
+    const activeWaiters = resolveActiveWaiters(db.employees, db.users);
+    const scopeCashierId = activeUser.role === 'cashier' ? activeUser.id : '';
+    const unsettledWaiterFloats = activeWaiters.filter(
+      (w) => computeWaiterBonoStockByDenom(db.bonoHandoverEntries, scopeCashierId, w.id).size > 0
+    );
+    const unconfirmedCarryovers = db.bonoHandoverEntries.filter(
+      (e) => e.eventType === 'shift_rollover' && e.carryover && !e.carryoverAccepted
+    );
+    const openBonoCount = unsettledWaiterFloats.length + unconfirmedCarryovers.length;
+
+    if (openBonoCount > 0 && (!overrideReason?.trim() || !overrideBy?.trim())) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ያልተዘጉ የአስተናጋጅ ቦኖዎች (${unsettledWaiterFloats.length}) ወይም ያልተረጋገጡ ካሪኦቨር (${unconfirmedCarryovers.length}) ስላሉ ያለ ባለቤት / ሥራ አስኪያጅ / አድሚኒስትሬሽን ማረጋገጫ ቀኑን መዝጋት አይቻልም።`
+            : `Shift Close Gate: ${unsettledWaiterFloats.length} waiter(s) still hold open bonos and ${unconfirmedCarryovers.length} carryover(s) are unconfirmed. Settle first or log an Owner/Manager/Admin override.`,
+      };
+    }
+
     const dayTx = db.transactions.filter((tx) => tx.date === date && tx.status !== 'Rejected');
     const totalIncome = round2(
       dayTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0)
@@ -5888,6 +6529,9 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       creditTotal,
       cashDigitalTotal,
       cashierName: activeUser.name,
+      openBonoCount,
+      ...(overrideReason?.trim() ? { overrideReason: overrideReason.trim() } : {}),
+      ...(overrideBy?.trim() ? { overrideBy: overrideBy.trim() } : {}),
       notes: notes?.trim() || undefined,
       status: 'Submitted to Finance',
       createdAt: new Date().toISOString(),
@@ -5896,7 +6540,11 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const log = createAuditLog(
       'Cashier',
       'CREATE',
-      `Cashier (${activeUser.name}) submitted daily balance (${netHandoverAmount.toLocaleString()} ETB · Cash/Digital: ${cashDigitalTotal.toLocaleString()} ETB, Credit: ${creditTotal.toLocaleString()} ETB) to Finance`
+      `Cashier (${activeUser.name}) submitted daily balance (${netHandoverAmount.toLocaleString()} ETB · Cash/Digital: ${cashDigitalTotal.toLocaleString()} ETB, Credit: ${creditTotal.toLocaleString()} ETB) to Finance${
+        openBonoCount > 0 && overrideBy
+          ? ` [OVERRIDE by ${overrideBy.trim()}: "${overrideReason?.trim()}" · ${openBonoCount} open item(s)]`
+          : ''
+      }`
     );
 
     setDb((prev) => ({
@@ -6823,6 +7471,21 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : `Date ${payload.date} is locked after Finance handover. Ask Owner or Audit to unlock.`,
       };
     }
+    const dupRef = hasDuplicatePaymentReference(
+      payload.referenceNo,
+      payload.paymentMethod,
+      db.transactions,
+      db.bonoHandoverEntries
+    );
+    if (dupRef.duplicate) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? `ተደጋጋሚ የባንክ / ቴሌብር ማጣቀሻ ቁጥር (${payload.referenceNo})፦ ${dupRef.existingSource}`
+            : `Duplicate Bank / Telebirr reference "${payload.referenceNo}" already used in ${dupRef.existingSource}.`,
+      };
+    }
     const isAutoApproved =
       payload.type === 'income' ||
       permissions.canApproveExpenses ||
@@ -7065,7 +7728,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, error: 'Only the Owner can assign Owner or System Admin roles.' };
     }
 
-    if (authToken) {
+    if (authToken && !authToken.startsWith('offline-')) {
       try {
         const res = await fetch(`/api/auth/users/${encodeURIComponent(id)}`, {
           method: 'PATCH',
@@ -7082,6 +7745,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             role: updates.role,
             active: updates.active,
             ...(updates.pinCode !== undefined ? { pinCode: updates.pinCode } : {}),
+            ...(updates.customModules !== undefined ? { customModules: updates.customModules } : {}),
+            ...(updates.customPermissions !== undefined
+              ? { customPermissions: updates.customPermissions }
+              : {}),
             ...(updates.password ? { password: updates.password } : {}),
           }),
         });
@@ -7104,6 +7771,12 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       role: updates.role !== undefined ? updates.role : target.role,
       pinCode: updates.pinCode !== undefined ? updates.pinCode : target.pinCode,
       active: updates.active !== undefined ? updates.active : target.active,
+      customModules:
+        updates.customModules !== undefined ? updates.customModules : target.customModules,
+      customPermissions:
+        updates.customPermissions !== undefined
+          ? updates.customPermissions
+          : target.customPermissions,
     };
 
     const log = createAuditLog(
@@ -7136,6 +7809,10 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (updates.role !== undefined) firestoreUpdates.role = updatedUser.role;
       if (updates.pinCode !== undefined) firestoreUpdates.pinCode = updatedUser.pinCode;
       if (updates.active !== undefined) firestoreUpdates.active = updatedUser.active;
+      if (updates.customModules !== undefined)
+        firestoreUpdates.customModules = updatedUser.customModules;
+      if (updates.customPermissions !== undefined)
+        firestoreUpdates.customPermissions = updatedUser.customPermissions;
 
       runAsyncFirestore(
         getDoc(userDocRef).then((snap) =>
@@ -7217,6 +7894,126 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const updateUserRole: HotelContextValue['updateUserRole'] = (id, role) => {
     void updateSystemUser(id, { role });
+  };
+
+  const saveRolePermissionConfig: HotelContextValue['saveRolePermissionConfig'] = async ({
+    role,
+    active,
+    modules,
+    capabilities,
+    newPassword,
+  }) => {
+    if (!isAuthenticated) return { ok: false, error: 'Not authenticated.' };
+    if (!permissions.canManageUsers && !isAdminAccount) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? 'የስራ ድርሻ መብቶችን ማስተካከል የሚችሉት ባለቤት፣ ሥራ አስኪያጅ ወይም አድሚኒስትሬሽን ብቻ ናቸው።'
+            : 'Only Owner, Manager, or Administration can update role rights and passwords.',
+      };
+    }
+    if (role === 'owner' && !active) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? 'የባለቤት (Owner) መዳረሻን ማጥፋት አይቻልም።'
+            : 'Owner role access cannot be disabled.',
+      };
+    }
+
+    const trimmedPwd = typeof newPassword === 'string' ? newPassword.trim() : '';
+    if (trimmedPwd.length > 0 && trimmedPwd.length < 4) {
+      return {
+        ok: false,
+        error:
+          prefs.language === 'am'
+            ? 'አዲሱ የይለፍ ቃል ቢያንስ 4 ቁምፊዎች መሆን አለበት።'
+            : 'Role password must be at least 4 characters.',
+      };
+    }
+
+    if (authToken && !authToken.startsWith('offline-')) {
+      try {
+        const res = await fetch('/api/auth/role-permissions', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            role,
+            active,
+            modules,
+            capabilities,
+            ...(trimmedPwd ? { newPassword: trimmedPwd } : {}),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: data.error || 'Failed to update role rights.' };
+        }
+      } catch {
+        return { ok: false, error: 'Server error while saving role permissions.' };
+      }
+    }
+
+    const existingList = loadRolePermissionsCache();
+    const existingCfg =
+      (db.rolePermissions ?? []).find((r) => r.role === role) ??
+      existingList.find((r) => r.role === role);
+    const nextVerifier = trimmedPwd
+      ? await hashPasswordSaltedSha256(trimmedPwd)
+      : existingCfg?.passwordHash;
+
+    const updatedCfg: RolePermissionConfig = {
+      id: role,
+      role,
+      label: existingCfg?.label ?? role,
+      amharicLabel: existingCfg?.amharicLabel ?? role,
+      active,
+      modules: modules.length > 0 ? [...modules] : existingCfg?.modules ?? [],
+      capabilities: { ...capabilities },
+      passwordHash: nextVerifier,
+      passwordCustomized: trimmedPwd ? true : Boolean(existingCfg?.passwordCustomized),
+      updatedAt: new Date().toISOString(),
+      updatedBy: activeUser.name,
+    };
+
+    const nextCachedList = mergeRolePermissionLists(existingList, [updatedCfg]);
+    saveRolePermissionsCache(nextCachedList);
+
+    const sanitizedList = nextCachedList.map(({ passwordHash: _ph, ...rest }) => rest);
+    const log = createAuditLog(
+      'System',
+      'UPDATE',
+      `Updated role rights for ${updatedCfg.label}: Active=${active}, Modules=[${updatedCfg.modules.join(', ')}]${trimmedPwd ? ' (Password updated)' : ''}`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      rolePermissions: sanitizedList,
+      auditLogs: [log, ...prev.auditLogs],
+    }));
+
+    if (firebaseUser && workspaceOwnerUid) {
+      persistFirestore(
+        [
+          (b) =>
+            b.set(
+              doc(firestoreDb, 'role_permissions', sanitizeId(role)),
+              toRolePermissionPayload(updatedCfg, workspaceOwnerUid, true),
+              { merge: true }
+            ),
+          (b) =>
+            b.set(doc(firestoreDb, 'audit_logs', log.id), toAuditPayload(log, workspaceOwnerUid)),
+        ],
+        `role_permissions/${role}`
+      );
+    }
+
+    return { ok: true };
   };
 
   const restoreBackup: HotelContextValue['restoreBackup'] = (backup) => {
@@ -7459,6 +8256,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         settleTableBill,
         upsertMenuItem,
         toggleMenuAvailability,
+        markMenuUnavailableToday,
         isDateLocked,
         createStorePurchase,
         receiveStorePurchase,
@@ -7479,7 +8277,9 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         settleWaiterBonos,
         replenishWaiterBonos,
         rolloverWaiterBonos,
+        acceptCarryoverRollover,
         recordDropBoxCount,
+        recordJebenaBatch,
         recordBonoException,
         submitFinanceToOwner,
         acknowledgeFinanceSubmission,
@@ -7502,6 +8302,7 @@ export const HotelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateSystemUser,
         deleteSystemUser,
         updateUserRole,
+        saveRolePermissionConfig,
         restoreBackup,
         wipeTestData,
       }}

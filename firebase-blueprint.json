@@ -149,6 +149,12 @@
         "active": {
           "type": "boolean"
         },
+        "customModules": {
+          "type": "array"
+        },
+        "customPermissions": {
+          "type": "object"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -872,6 +878,7 @@
         "station": { "type": "string", "enum": ["kitchen", "bar", "jebena_buna"] },
         "price": { "type": "number" },
         "available": { "type": "boolean" },
+        "unavailableDate": { "type": "string", "maxLength": 20 },
         "recipe": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1088,6 +1095,11 @@
         "exceptionType": { "type": "string", "enum": ["Customer Walk-Out", "Excess Cash/Bono", "Improper Bono Handling", "Order/Void Error"] },
         "notes": { "type": "string", "maxLength": 400 },
         "transactionId": { "type": "string", "maxLength": 128 },
+        "carryover": { "type": "boolean" },
+        "carryoverAccepted": { "type": "boolean" },
+        "highValueAlert": { "type": "boolean" },
+        "openedBy": { "type": "string", "maxLength": 120 },
+        "openedAt": { "type": "string", "maxLength": 40 },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 120 },
         "acceptedBy": { "type": "string", "maxLength": 120 },
         "acceptedAt": { "type": "string", "maxLength": 40 },
@@ -1111,6 +1123,9 @@
         "cashDigitalTotal": { "type": "number" },
         "cashierName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "notes": { "type": "string", "maxLength": 400 },
+        "openBonoCount": { "type": "number" },
+        "overrideReason": { "type": "string", "maxLength": 400 },
+        "overrideBy": { "type": "string", "maxLength": 120 },
         "status": { "type": "string", "enum": ["Submitted to Finance", "Received by Finance"] },
         "receivedBy": { "type": "string", "maxLength": 120 },
         "receivedDate": { "type": "string", "maxLength": 20 },
@@ -1189,6 +1204,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerUid", "date", "locked", "lockedBy", "lockedAt", "createdAt", "updatedAt"]
+    },
+    "RolePermissionConfig": {
+      "title": "RolePermissionConfig",
+      "description": "Live role rights, module access, active status, and salted SHA-256 password verifier.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["owner", "manager", "finance", "storekeeper", "barman", "cashier", "waiter", "kitchen", "audit", "itadmin"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amharicLabel": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "modules": { "type": "array" },
+        "capabilities": { "type": "object" },
+        "passwordHash": { "type": "string", "maxLength": 256 },
+        "passwordCustomized": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "role", "label", "amharicLabel", "active", "modules", "capabilities", "passwordCustomized", "updatedAt"]
+    },
+    "JebenaBatchEntry": {
+      "title": "JebenaBatchEntry",
+      "description": "Standalone Jebena Buna brewed coffee pot batch log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20 },
+        "batchCount": { "type": "number" },
+        "cupsEstimated": { "type": "number" },
+        "coffeeKgUsed": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "date", "batchCount", "recordedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1299,6 +1353,14 @@
     "/day_locks/{lockId}": {
       "schema": { "$ref": "#/entities/DayLock" },
       "description": "Daily financial closing locks after Finance confirms Cashier handover."
+    },
+    "/role_permissions/{roleId}": {
+      "schema": { "$ref": "#/entities/RolePermissionConfig" },
+      "description": "Persisted role rights, active status, and salted SHA-256 verifiers."
+    },
+    "/jebena_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/JebenaBatchEntry" },
+      "description": "Standalone Jebena Buna brewed pot batch counts."
     }
   }
 }

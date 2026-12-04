@@ -8,8 +8,6 @@ import {
   Database,
   Download,
   Edit3,
-  Eye,
-  EyeOff,
   FileWarning,
   KeyRound,
   Lock,
@@ -27,7 +25,13 @@ import {
   X,
 } from 'lucide-react';
 import { useHotel } from '../../context/HotelContext';
-import { BonoExceptionType, BonoStation, UserRole } from '../../types/hotel';
+import {
+  AppModule,
+  BonoExceptionType,
+  BonoStation,
+  PermissionCapabilityKey,
+  UserRole,
+} from '../../types/hotel';
 import {
   STANDARD_BONO_VALUES,
   computeDropBoxTotalsByStation,
@@ -41,12 +45,16 @@ import {
   parseDatabaseBackupJSON,
 } from '../../utils/exportUtils';
 import { TestWipeScope } from '../../utils/firestoreSync';
+import {
+  ROLE_DISPLAY_META,
+  ROLE_PERMISSION_DEFAULTS,
+  resolveActiveWaiters,
+} from '../../utils/staffHelpers';
 import { PrintHeader } from '../common/PrintHeader';
 import { TableExportBar } from '../common/TableExportBar';
 import { QrMenuModal } from '../menu/PublicQrMenu';
 
 type InspectView =
-  | null
   | 'transactions'
   | 'bonos'
   | 'movements'
@@ -55,6 +63,8 @@ type InspectView =
   | 'bottles'
   | 'day_locks'
   | 'audit_trail';
+
+type AuditPanelView = InspectView | 'log_exception' | 'high_value';
 
 const DROPBOX_STATIONS: BonoStation[] = ['Bar', 'Kitchen', 'Jebena Buna'];
 const EXCEPTION_TYPES: BonoExceptionType[] = [
@@ -82,10 +92,12 @@ export const AuditModule: React.FC = () => {
     activeUser,
     registerHeaderTasks,
     activeTaskId,
+    setActiveTaskId,
     addSystemUser,
     updateSystemUser,
     deleteSystemUser,
-    updateUserRole,
+    saveRolePermissionConfig,
+    markMenuUnavailableToday,
     recordDropBoxCount,
     recordBonoException,
     restoreBackup,
@@ -97,27 +109,35 @@ export const AuditModule: React.FC = () => {
 
   const todayISO = getTodayISO();
   const [auditDate, setAuditDate] = useState<string>(todayISO);
-  const [activeInspect, setActiveInspect] = useState<InspectView>('transactions');
+  const [threeWaySubView, setThreeWaySubView] = useState<'comparison' | 'dropbox'>('comparison');
+  const [activeInspect, setActiveInspect] = useState<AuditPanelView>('transactions');
+  const [adminSubTab, setAdminSubTab] = useState<'rights' | 'accounts' | 'qr_menu' | 'backup'>(
+    () => (permissions.canManageUsers ? 'rights' : 'qr_menu')
+  );
   const [bonoStreamFilter, setBonoStreamFilter] = useState<
     'ALL' | 'kitchen_ticket' | 'bar_bono' | 'butchery_bono' | 'jebena_buna' | 'VOIDED'
   >('ALL');
   const [bottleSideFilter, setBottleSideFilter] = useState<'ALL' | 'Customer' | 'Beer Distributor'>(
     'ALL'
   );
+  const [bottleUnitFilter, setBottleUnitFilter] = useState<'ALL' | 'Crate' | 'Bottle'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusMessage, setStatusMessage] = useState<{
     ok: boolean;
     text: string;
   } | null>(null);
   const [busyScope, setBusyScope] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pendingWipe, setPendingWipe] = useState<PendingWipeAction | null>(null);
   const [unlockTargetDate, setUnlockTargetDate] = useState<string | null>(null);
   const [unlockReason, setUnlockReason] = useState('');
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrMenuSearch, setQrMenuSearch] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Drop Box Physical Count state
   const [dropStation, setDropStation] = useState<BonoStation>('Bar');
+  const [dropOpenedBy, setDropOpenedBy] = useState(activeUser.name);
   const [dropDenomQtys, setDropDenomQtys] = useState<Record<number, string>>({
     50: '',
     100: '',
@@ -149,8 +169,70 @@ export const AuditModule: React.FC = () => {
   const [uRole, setURole] = useState<UserRole>('cashier');
   const [uPin, setUPin] = useState('1008');
   const [uActive, setUActive] = useState(true);
+  const [uCustomModules, setUCustomModules] = useState<AppModule[]>([]);
   const [showPins, setShowPins] = useState(false);
   const [userFormError, setUserFormError] = useState<string | null>(null);
+
+  // Role Rights & Passwords Matrix state
+  const [matrixRole, setMatrixRole] = useState<UserRole>('cashier');
+  const [matrixActive, setMatrixActive] = useState(true);
+  const [matrixModules, setMatrixModules] = useState<AppModule[]>(
+    ROLE_DISPLAY_META.cashier.defaultModules
+  );
+  const [matrixCaps, setMatrixCaps] = useState<Record<PermissionCapabilityKey, boolean>>(
+    ROLE_PERMISSION_DEFAULTS.cashier
+  );
+  const [matrixNewPassword, setMatrixNewPassword] = useState('');
+
+  const runLocked = (key: string, fn: () => void) => {
+    if (busyKey !== null || busyScope !== null) return;
+    setBusyKey(key);
+    try {
+      fn();
+    } finally {
+      window.setTimeout(() => {
+        setBusyKey((curr) => (curr === key ? null : curr));
+      }, 350);
+    }
+  };
+
+  const runAsyncLocked = async <T,>(key: string, fn: () => Promise<T>): Promise<T | undefined> => {
+    if (busyKey !== null || busyScope !== null) return undefined;
+    setBusyKey(key);
+    try {
+      return await fn();
+    } finally {
+      setBusyKey((curr) => (curr === key ? null : curr));
+    }
+  };
+
+  const loadRoleIntoMatrix = (role: UserRole) => {
+    setMatrixRole(role);
+    const existing = db.rolePermissions?.find((r) => r.role === role);
+    setMatrixActive(existing ? existing.active : true);
+    setMatrixModules(
+      existing?.modules?.length ? [...existing.modules] : [...ROLE_DISPLAY_META[role].defaultModules]
+    );
+    setMatrixCaps({
+      ...ROLE_PERMISSION_DEFAULTS[role],
+      ...(existing?.capabilities ?? {}),
+    });
+    setMatrixNewPassword('');
+  };
+
+  useEffect(() => {
+    const existing = db.rolePermissions?.find((r) => r.role === matrixRole);
+    if (existing) {
+      setMatrixActive(existing.active);
+      setMatrixModules(
+        existing.modules?.length ? [...existing.modules] : [...ROLE_DISPLAY_META[matrixRole].defaultModules]
+      );
+      setMatrixCaps({
+        ...ROLE_PERMISSION_DEFAULTS[matrixRole],
+        ...(existing.capabilities ?? {}),
+      });
+    }
+  }, [db.rolePermissions, matrixRole]);
 
   const threeWaySummary = useMemo(
     () =>
@@ -182,9 +264,14 @@ export const AuditModule: React.FC = () => {
     [db.bonoHandoverEntries]
   );
 
+  const highValueAlerts = useMemo(
+    () => db.bonoHandoverEntries.filter((e) => e.highValueAlert),
+    [db.bonoHandoverEntries]
+  );
+
   const waiterOptions = useMemo(
-    () => db.users.filter((u) => u.active && (u.role === 'waiter' || u.role === 'barman')),
-    [db.users]
+    () => resolveActiveWaiters(db.employees, db.users),
+    [db.employees, db.users]
   );
 
   useEffect(() => {
@@ -209,10 +296,17 @@ export const AuditModule: React.FC = () => {
     );
   }, [registerHeaderTasks, language, bonoExceptions.length]);
 
+  useEffect(() => {
+    setThreeWaySubView('comparison');
+    setActiveInspect('transactions');
+    setAdminSubTab(permissions.canManageUsers ? 'rights' : 'qr_menu');
+    setSearchQuery('');
+  }, [activeTaskId, permissions.canManageUsers]);
+
   const currentTask = activeTaskId || 'three_way';
 
-  const toggleView = (view: Exclude<InspectView, null>) => {
-    setActiveInspect((curr) => (curr === view ? null : view));
+  const selectInspectView = (view: AuditPanelView) => {
+    setActiveInspect(view);
     setSearchQuery('');
   };
 
@@ -324,6 +418,9 @@ export const AuditModule: React.FC = () => {
       ) {
         return false;
       }
+      if (bottleUnitFilter !== 'ALL' && b.unit !== bottleUnitFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         b.itemName.toLowerCase().includes(q) ||
@@ -331,7 +428,7 @@ export const AuditModule: React.FC = () => {
         b.partyType.toLowerCase().includes(q)
       );
     });
-  }, [db.bottleReturns, bottleSideFilter, q]);
+  }, [db.bottleReturns, bottleSideFilter, bottleUnitFilter, q]);
 
   const handleExportInspect = () => {
     if (activeInspect === 'transactions') {
@@ -467,6 +564,7 @@ export const AuditModule: React.FC = () => {
     setURole('cashier');
     setUPin(String(1001 + db.users.length));
     setUActive(false);
+    setUCustomModules([]);
     setUserFormError(null);
     setShowUserModal(true);
   };
@@ -482,12 +580,14 @@ export const AuditModule: React.FC = () => {
     setURole(user.role);
     setUPin(user.pinCode ?? '');
     setUActive(user.active);
+    setUCustomModules(user.customModules ? [...user.customModules] : []);
     setUserFormError(null);
     setShowUserModal(true);
   };
 
   const handleUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busyKey !== null || busyScope !== null) return;
     const cleanPin = uPin.trim();
     const cleanUsername = uUsername.trim().toLowerCase();
     if (!uName.trim() || cleanUsername.length < 2) {
@@ -512,34 +612,42 @@ export const AuditModule: React.FC = () => {
       `${cleanUsername}-${uRole}-${Date.now()}@sidamarediet.local`;
 
     if (editingUserId) {
-      const res = await updateSystemUser(editingUserId, {
-        username: cleanUsername,
-        password: uPassword.trim() || undefined,
-        name: uName.trim(),
-        amharicName: uAmName.trim() || uName.trim(),
-        email: emailVal,
-        phone: uPhone.trim() || '+251 916 000 000',
-        role: uRole,
-        ...(cleanPin ? { pinCode: cleanPin } : {}),
-        active: uActive,
-      });
+      const res = await runAsyncLocked(`save-audit-user-${editingUserId}`, () =>
+        updateSystemUser(editingUserId, {
+          username: cleanUsername,
+          password: uPassword.trim() || undefined,
+          name: uName.trim(),
+          amharicName: uAmName.trim() || uName.trim(),
+          email: emailVal,
+          phone: uPhone.trim() || '+251 916 000 000',
+          role: uRole,
+          customModules: uCustomModules.length > 0 ? uCustomModules : undefined,
+          ...(cleanPin ? { pinCode: cleanPin } : {}),
+          active: uActive,
+        })
+      );
+      if (!res) return;
       if (!res.ok) {
         setUserFormError(res.error ?? 'Failed to update user.');
         return;
       }
       setStatusMessage({ ok: true, text: `Updated ${uName.trim()} (@${cleanUsername}).` });
     } else {
-      const res = await addSystemUser({
-        username: cleanUsername,
-        password: uPassword.trim(),
-        name: uName.trim(),
-        amharicName: uAmName.trim() || uName.trim(),
-        email: emailVal,
-        phone: uPhone.trim() || '+251 916 000 000',
-        role: uRole,
-        ...(cleanPin ? { pinCode: cleanPin } : {}),
-        active: uActive,
-      });
+      const res = await runAsyncLocked('create-audit-user', () =>
+        addSystemUser({
+          username: cleanUsername,
+          password: uPassword.trim(),
+          name: uName.trim(),
+          amharicName: uAmName.trim() || uName.trim(),
+          email: emailVal,
+          phone: uPhone.trim() || '+251 916 000 000',
+          role: uRole,
+          ...(uCustomModules.length > 0 ? { customModules: uCustomModules } : {}),
+          ...(cleanPin ? { pinCode: cleanPin } : {}),
+          active: uActive,
+        })
+      );
+      if (!res) return;
       if (!res.ok) {
         setUserFormError(res.error ?? 'Failed to create user.');
         return;
@@ -551,6 +659,7 @@ export const AuditModule: React.FC = () => {
     }
     setShowUserModal(false);
     setEditingUserId(null);
+    setUCustomModules([]);
   };
 
   const handleImportJSON = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -644,57 +753,63 @@ export const AuditModule: React.FC = () => {
 
   const handleSaveDropBox = (e: React.FormEvent) => {
     e.preventDefault();
-    const standardLines = STANDARD_BONO_VALUES.map((val) => ({
-      bonoValue: val,
-      quantity: Math.floor(Number(dropDenomQtys[val] || 0)),
-    })).filter((l) => l.quantity > 0);
+    runLocked('save_dropbox', () => {
+      const standardLines = STANDARD_BONO_VALUES.map((val) => ({
+        bonoValue: val,
+        quantity: Math.floor(Number(dropDenomQtys[val] || 0)),
+      })).filter((l) => l.quantity > 0);
 
-    const allLines = [...standardLines, ...customLines];
-    const res = recordDropBoxCount({
-      date: auditDate,
-      station: dropStation,
-      lines: allLines,
-      notes: dropNotes.trim() || undefined,
+      const allLines = [...standardLines, ...customLines];
+      const openedByVal = dropOpenedBy.trim() || activeUser.name;
+      const res = recordDropBoxCount({
+        date: auditDate,
+        station: dropStation,
+        lines: allLines,
+        openedBy: openedByVal,
+        notes: dropNotes.trim() || undefined,
+      });
+      if (!res.ok) {
+        setStatusMessage({ ok: false, text: res.error ?? 'Failed to record Drop Box count.' });
+        return;
+      }
+      setStatusMessage({
+        ok: true,
+        text:
+          language === 'am'
+            ? `የ${dropStation} ድሮፕ ቦክስ ቆጠራ (${openedByVal}) ተመዝግቧል።`
+            : `Locked Drop Box count recorded for ${dropStation} (Opened By: ${openedByVal}).`,
+      });
+      setDropDenomQtys({ 50: '', 100: '', 200: '', 500: '' });
+      setCustomLines([]);
+      setDropNotes('');
     });
-    if (!res.ok) {
-      setStatusMessage({ ok: false, text: res.error ?? 'Failed to record Drop Box count.' });
-      return;
-    }
-    setStatusMessage({
-      ok: true,
-      text:
-        language === 'am'
-          ? `የ${dropStation} ድሮፕ ቦክስ ቆጠራ ተመዝግቧል።`
-          : `Locked Drop Box physical count recorded for ${dropStation}.`,
-    });
-    setDropDenomQtys({ 50: '', 100: '', 200: '', 500: '' });
-    setCustomLines([]);
-    setDropNotes('');
   };
 
   const handleSaveException = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = recordBonoException({
-      date: auditDate,
-      exceptionType: excType,
-      waiterId: excWaiterId || undefined,
-      station: excStation || undefined,
-      amount: excAmount ? Number(excAmount) : undefined,
-      notes: excNotes,
+    runLocked('save_bono_exception', () => {
+      const res = recordBonoException({
+        date: auditDate,
+        exceptionType: excType,
+        waiterId: excWaiterId || undefined,
+        station: excStation || undefined,
+        amount: excAmount ? Number(excAmount) : undefined,
+        notes: excNotes,
+      });
+      if (!res.ok) {
+        setStatusMessage({ ok: false, text: res.error ?? 'Failed to record bono exception.' });
+        return;
+      }
+      setStatusMessage({
+        ok: true,
+        text:
+          language === 'am'
+            ? 'የቦኖ ልዩነት ወደ ኦዲት መዝገብ ተመዝግቧል።'
+            : `Bono exception (${excType}) logged to audit trail.`,
+      });
+      setExcAmount('');
+      setExcNotes('');
     });
-    if (!res.ok) {
-      setStatusMessage({ ok: false, text: res.error ?? 'Failed to record bono exception.' });
-      return;
-    }
-    setStatusMessage({
-      ok: true,
-      text:
-        language === 'am'
-          ? 'የቦኖ ልዩነት ወደ ኦዲት መዝገብ ተመዝግቧል።'
-          : `Bono exception (${excType}) logged to audit trail.`,
-    });
-    setExcAmount('');
-    setExcNotes('');
   };
 
   return (
@@ -723,28 +838,125 @@ export const AuditModule: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* TASK 1: GOLDEN 3-WAY AUDIT LAW & LOCKED DROP BOX COUNT              */}
+      {/* WORKSPACE SUMMARY                                                   */}
       {/* =================================================================== */}
-      {currentTask === 'three_way' && (
-        <div className="space-y-6">
-          {/* Date Selector & Status Banner */}
-          <div className="bg-white border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
+      {currentTask === '__summary__' && (
+        <div className="bg-white border border-amber-200 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-amber-100">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-amber-100 text-[#D97706] flex items-center justify-center shrink-0">
-                <Scale className="w-5 h-5" />
+                <ShieldCheck className="w-5 h-5" />
               </div>
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  {language === 'am'
-                    ? 'ባለ 3-መንገድ የቦኖ ኦዲት ህግ (Golden 3-Way Audit Law)'
-                    : 'Golden 3-Way Audit Law'}
+                  {language === 'am' ? 'የአስተዳደር እና ኦዲት ማጠቃለያ' : 'Administration & Audit Summary'}
                 </h2>
                 <p className="text-xs text-slate-600">
                   {language === 'am'
-                    ? '1. የካሸር ገቢ = 2. የተቆለፈው ሣጥን ቆጠራ = 3. የባር/ኪችን/ጀበና የተሰጡ ዕቃዎች'
-                    : '1. Cashier Collected Revenue = 2. Locked Drop Box Physical Count = 3. Bar/Kitchen/Jebena Issued Goods'}
+                    ? 'ከላይ ከሚገኙት የአስተዳደር ተግባራት አንዱን ይምረጡ ወይም ከታች በቀጥታ ይክፈቱ።'
+                    : 'Select any Administration or Audit task from the Header above or launch directly below.'}
                 </p>
               </div>
+            </div>
+            <div
+              className={`text-xs font-bold px-3 py-1.5 rounded-lg border ${
+                threeWaySummary.isBalanced
+                  ? 'bg-[#ECFDF5] border-emerald-200 text-[#2E5A3D]'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {threeWaySummary.isBalanced
+                ? language === 'am'
+                  ? 'ባለ 3-መንገድ ኦዲት: ሚዛናዊ'
+                  : '3-Way Audit: Balanced'
+                : language === 'am'
+                ? 'ባለ 3-መንገድ ኦዲት: ልዩነት አለ'
+                : '3-Way Audit: Variance Detected'}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => setActiveTaskId('three_way')}
+              className="p-4 rounded-xl border border-amber-200 bg-amber-50/50 hover:bg-amber-100/70 text-left cursor-pointer transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {language === 'am' ? 'ባለ 3-መንገድ ኦዲት እና ሣጥን' : '3-Way Audit & Drop Box'}
+              </div>
+              <div className="mt-1 font-mono font-bold text-[#D97706] tabular-nums">
+                {formatETB(threeWaySummary.cashierTotalRevenue)} · {dayDropBoxLogs.length}{' '}
+                {language === 'am' ? 'የሣጥን ቆጠራዎች' : 'box counts'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTaskId('audit_logs')}
+              className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-amber-50 text-left cursor-pointer transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {language === 'am' ? 'ልዩነቶች እና የኦዲት መዝገብ' : 'Exceptions & Audit Trail'}
+              </div>
+              <div className="mt-1 font-mono font-bold text-rose-700 tabular-nums">
+                {bonoExceptions.length} {language === 'am' ? 'ልዩነቶች' : 'exceptions'} ·{' '}
+                {highValueAlerts.length} {language === 'am' ? 'ከፍተኛ ማስጠንቀቂያ' : 'high-value alerts'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTaskId('admin_tools')}
+              className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-amber-50 text-left cursor-pointer transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {language === 'am' ? 'ተጠቃሚዎች፣ ይለፍ ቃል እና ባክአፕ' : 'Users, Passwords & Backup'}
+              </div>
+              <div className="mt-1 font-mono font-bold text-[#2E5A3D] tabular-nums">
+                {db.users.length} {language === 'am' ? 'ተጠቃሚዎች' : 'accounts'} ·{' '}
+                {totalOperationalRecords} {language === 'am' ? 'መዝገቦች' : 'records'}
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TASK 1: GOLDEN 3-WAY AUDIT LAW & LOCKED DROP BOX COUNT              */}
+      {/* =================================================================== */}
+      {currentTask === 'three_way' && (
+        <div className="space-y-4">
+          {/* Date Selector & Sub-View Switcher */}
+          <div className="bg-white border border-amber-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
+            <div className="inline-flex flex-wrap gap-1.5 p-1 bg-[#F8FAFC] border border-slate-200 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setThreeWaySubView('comparison')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  threeWaySubView === 'comparison'
+                    ? 'bg-[#D97706] text-white'
+                    : 'text-slate-700 hover:bg-amber-50'
+                }`}
+              >
+                <Scale className="w-3.5 h-3.5" />
+                <span>{language === 'am' ? 'ባለ 3-መንገድ ኦዲት ሚዛን' : '3-Way Audit Comparison'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setThreeWaySubView('dropbox')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  threeWaySubView === 'dropbox'
+                    ? 'bg-[#D97706] text-white'
+                    : 'text-slate-700 hover:bg-amber-50'
+                }`}
+              >
+                <Box className="w-3.5 h-3.5" />
+                <span>
+                  {language === 'am'
+                    ? `የተቆለፈ ሣጥን ቆጠራ (${dayDropBoxLogs.length})`
+                    : `Locked Drop Box Count (${dayDropBoxLogs.length})`}
+                </span>
+              </button>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -761,630 +973,708 @@ export const AuditModule: React.FC = () => {
             </div>
           </div>
 
-          {/* 3-Way Comparison Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <div className="bg-white border border-emerald-200 rounded-xl p-5 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="text-xs font-bold uppercase tracking-wide text-[#2E5A3D]">
-                {language === 'am' ? '1. የካሸር የተሰበሰበ ገቢ' : '1. Cashier Collected Revenue'}
-              </div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-                {formatETB(threeWaySummary.cashierTotalRevenue)}
-              </div>
-              <div className="pt-2 border-t border-emerald-100 text-xs text-slate-600 space-y-1 tabular-nums">
-                <div className="flex justify-between">
-                  <span>Cash Replenishment (Par Swap):</span>
-                  <strong className="font-mono">{formatETB(threeWaySummary.cashReplenishTotal)}</strong>
+          {threeWaySubView === 'comparison' ? (
+            <div className="space-y-4">
+              {/* 3-Way Comparison Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div className="bg-white border border-emerald-200 rounded-xl p-5 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                  <div className="text-xs font-bold uppercase tracking-wide text-[#2E5A3D]">
+                    {language === 'am' ? '1. የካሸር የተሰበሰበ ገቢ' : '1. Cashier Collected Revenue'}
+                  </div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                    {formatETB(threeWaySummary.cashierTotalRevenue)}
+                  </div>
+                  <div className="pt-2 border-t border-emerald-100 text-xs text-slate-600 space-y-1 tabular-nums">
+                    <div className="flex justify-between">
+                      <span>Cash Replenishment (Par Swap):</span>
+                      <strong className="font-mono">{formatETB(threeWaySummary.cashReplenishTotal)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Transfer / Telebirr / Credit Swap:</span>
+                      <strong className="font-mono">
+                        {formatETB(threeWaySummary.transferCreditReplenishTotal)}
+                      </strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Shift-End Settlements:</span>
+                      <strong className="font-mono">
+                        {formatETB(threeWaySummary.cashierSettlementTotal)}
+                      </strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Direct Cashier Synced Sales:</span>
+                      <strong className="font-mono">
+                        {formatETB(threeWaySummary.directCashierSalesTotal)}
+                      </strong>
+                    </div>
+                  </div>
                 </div>
-                <div className="flex justify-between">
-                  <span>Transfer / Telebirr / Credit Swap:</span>
-                  <strong className="font-mono">
-                    {formatETB(threeWaySummary.transferCreditReplenishTotal)}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Shift-End Settlements:</span>
-                  <strong className="font-mono">
-                    {formatETB(threeWaySummary.cashierSettlementTotal)}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Direct Cashier Synced Sales:</span>
-                  <strong className="font-mono">
-                    {formatETB(threeWaySummary.directCashierSalesTotal)}
-                  </strong>
-                </div>
-              </div>
-            </div>
 
-            <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="text-xs font-bold uppercase tracking-wide text-[#D97706]">
-                {language === 'am' ? '2. የተቆለፈው ሣጥን ቆጠራ' : '2. Locked Drop Box Physical Count'}
-              </div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-                {formatETB(threeWaySummary.dropBoxPhysicalTotal)}
-              </div>
-              <div className="pt-2 border-t border-amber-100 text-xs text-slate-600 space-y-1 tabular-nums">
-                <div className="flex justify-between">
-                  <span>Bar Drop Box ({dropBoxByStationEntries.Bar.count} counts):</span>
-                  <strong className="font-mono">{formatETB(threeWaySummary.dropBoxByStation.Bar)}</strong>
+                <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                  <div className="text-xs font-bold uppercase tracking-wide text-[#D97706]">
+                    {language === 'am' ? '2. የተቆለፈው ሣጥን ቆጠራ' : '2. Locked Drop Box Physical Count'}
+                  </div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                    {formatETB(threeWaySummary.dropBoxPhysicalTotal)}
+                  </div>
+                  <div className="pt-2 border-t border-amber-100 text-xs text-slate-600 space-y-1 tabular-nums">
+                    <div className="flex justify-between">
+                      <span>Bar Drop Box ({dropBoxByStationEntries.Bar.count} counts):</span>
+                      <strong className="font-mono">{formatETB(threeWaySummary.dropBoxByStation.Bar)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Kitchen Drop Box ({dropBoxByStationEntries.Kitchen.count} counts):</span>
+                      <strong className="font-mono">
+                        {formatETB(threeWaySummary.dropBoxByStation.Kitchen)}
+                      </strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>
+                        Jebena Buna Box ({dropBoxByStationEntries['Jebena Buna'].count} counts):
+                      </span>
+                      <strong className="font-mono">
+                        {formatETB(threeWaySummary.dropBoxByStation['Jebena Buna'])}
+                      </strong>
+                    </div>
+                  </div>
                 </div>
-                <div className="flex justify-between">
-                  <span>Kitchen Drop Box ({dropBoxByStationEntries.Kitchen.count} counts):</span>
-                  <strong className="font-mono">
-                    {formatETB(threeWaySummary.dropBoxByStation.Kitchen)}
-                  </strong>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                  <div className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                    {language === 'am' ? '3. በክፍሎች የተሰጡ ዕቃዎች' : '3. Issued Goods by Station'}
+                  </div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                    {formatETB(threeWaySummary.issuedGoodsTotal)}
+                  </div>
+                  <div className="pt-2 border-t border-slate-100 text-xs text-slate-600 space-y-1 tabular-nums">
+                    <div className="flex justify-between">
+                      <span>Bar Issued Drinks:</span>
+                      <strong className="font-mono">{formatETB(threeWaySummary.issuedByStation.Bar)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Kitchen & Butchery Issued:</span>
+                      <strong className="font-mono">
+                        {formatETB(threeWaySummary.issuedByStation.Kitchen)}
+                      </strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Jebena Buna (Coffee Only):</span>
+                      <strong className="font-mono">
+                        {formatETB(threeWaySummary.issuedByStation['Jebena Buna'])}
+                      </strong>
+                    </div>
+                  </div>
                 </div>
-                <div className="flex justify-between">
+              </div>
+
+              {/* Discrepancy & Audit Law Verdict Banner */}
+              <div
+                className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-4 text-xs ${
+                  threeWaySummary.isBalanced
+                    ? 'bg-[#ECFDF5] border-emerald-200 text-[#2E5A3D]'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 font-bold">
+                  {threeWaySummary.isBalanced ? (
+                    <CheckCircle2 className="w-5 h-5 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-5 h-5 shrink-0" />
+                  )}
                   <span>
-                    Jebena Buna Box ({dropBoxByStationEntries['Jebena Buna'].count} counts):
+                    {threeWaySummary.isBalanced
+                      ? language === 'am'
+                        ? 'ባለ 3-መንገድ ኦዲት ሚዛን ትክክል ነው (0 ልዩነት)።'
+                        : '3-Way Audit Law Balanced — Cashier Revenue, Drop Box & Issued Goods Match.'
+                      : language === 'am'
+                      ? 'ልዩነት ተገኝቷል — እባክዎ የቦኖ ቆጠራ እና የተመዘገቡ ልዩነቶችን ይመርምሩ።'
+                      : 'Variance Detected — Review Drop Box Counts & Issued Goods Discrepancy.'}
                   </span>
-                  <strong className="font-mono">
-                    {formatETB(threeWaySummary.dropBoxByStation['Jebena Buna'])}
-                  </strong>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums font-bold">
+                  <span>
+                    Rev vs Drop Box:{' '}
+                    {threeWaySummary.discrepancyRevenueVsDropBox > 0 ? '+' : ''}
+                    {formatETB(threeWaySummary.discrepancyRevenueVsDropBox)}
+                  </span>
+                  <span>
+                    Drop Box vs Issued:{' '}
+                    {threeWaySummary.discrepancyDropBoxVsIssued > 0 ? '+' : ''}
+                    {formatETB(threeWaySummary.discrepancyDropBoxVsIssued)}
+                  </span>
+                  <span>Exceptions: {threeWaySummary.exceptionCount}</span>
                 </div>
               </div>
             </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 no-print">
+              <form
+                onSubmit={handleSaveDropBox}
+                className="bg-white border border-amber-200 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+              >
+                <div className="flex items-center gap-2.5 pb-3 border-b border-amber-100">
+                  <Box className="w-5 h-5 text-[#D97706]" />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {language === 'am'
+                        ? 'የተቆለፈ የቦኖ ሣጥን ቆጠራ መዝግብ'
+                        : 'Record Locked Drop Box Physical Count'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      {language === 'am'
+                        ? 'ከባር፣ ኪችን ወይም ጀበና ቡና ሣጥን የተቆጠሩ የፕላስቲክ ቦኖዎችን በዋጋቸው ይመዝግቡ።'
+                        : 'Count plastic bonos recovered from the locked Bar, Kitchen, or Jebena Buna drop box.'}
+                    </p>
+                  </div>
+                </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                {language === 'am' ? '3. በክፍሎች የተሰጡ ዕቃዎች' : '3. Issued Goods by Station'}
-              </div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-                {formatETB(threeWaySummary.issuedGoodsTotal)}
-              </div>
-              <div className="pt-2 border-t border-slate-100 text-xs text-slate-600 space-y-1 tabular-nums">
-                <div className="flex justify-between">
-                  <span>Bar Issued Drinks:</span>
-                  <strong className="font-mono">{formatETB(threeWaySummary.issuedByStation.Bar)}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Kitchen & Butchery Issued:</span>
-                  <strong className="font-mono">
-                    {formatETB(threeWaySummary.issuedByStation.Kitchen)}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Jebena Buna (Coffee Only):</span>
-                  <strong className="font-mono">
-                    {formatETB(threeWaySummary.issuedByStation['Jebena Buna'])}
-                  </strong>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Discrepancy & Audit Law Verdict Banner */}
-          <div
-            className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-4 text-xs ${
-              threeWaySummary.isBalanced
-                ? 'bg-[#ECFDF5] border-emerald-200 text-[#2E5A3D]'
-                : 'bg-rose-50 border-rose-200 text-rose-900'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 font-bold">
-              {threeWaySummary.isBalanced ? (
-                <CheckCircle2 className="w-5 h-5 shrink-0" />
-              ) : (
-                <AlertTriangle className="w-5 h-5 shrink-0" />
-              )}
-              <span>
-                {threeWaySummary.isBalanced
-                  ? language === 'am'
-                    ? 'ባለ 3-መንገድ ኦዲት ሚዛን ትክክል ነው (0 ልዩነት)።'
-                    : '3-Way Audit Law Balanced — Cashier Revenue, Drop Box & Issued Goods Match.'
-                  : language === 'am'
-                  ? 'ልዩነት ተገኝቷል — እባክዎ የቦኖ ቆጠራ እና የተመዘገቡ ልዩነቶችን ይመርምሩ።'
-                  : 'Variance Detected — Review Drop Box Counts & Issued Goods Discrepancy.'}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums font-bold">
-              <span>
-                Rev vs Drop Box:{' '}
-                {threeWaySummary.discrepancyRevenueVsDropBox > 0 ? '+' : ''}
-                {formatETB(threeWaySummary.discrepancyRevenueVsDropBox)}
-              </span>
-              <span>
-                Drop Box vs Issued:{' '}
-                {threeWaySummary.discrepancyDropBoxVsIssued > 0 ? '+' : ''}
-                {formatETB(threeWaySummary.discrepancyDropBoxVsIssued)}
-              </span>
-              <span>Exceptions: {threeWaySummary.exceptionCount}</span>
-            </div>
-          </div>
-
-          {/* Locked Drop Box Physical Count Entry + Day Count History */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 no-print">
-            <form
-              onSubmit={handleSaveDropBox}
-              className="bg-white border border-amber-200 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
-            >
-              <div className="flex items-center gap-2.5 pb-3 border-b border-amber-100">
-                <Box className="w-5 h-5 text-[#D97706]" />
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    {language === 'am'
-                      ? 'የተቆለፈ የቦኖ ሣጥን ቆጠራ መዝግብ'
-                      : 'Record Locked Drop Box Physical Count'}
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    {language === 'am'
-                      ? 'ከባር፣ ኪችን ወይም ጀበና ቡና ሣጥን የተቆጠሩ የፕላስቲክ ቦኖዎችን በዋጋቸው ይመዝግቡ።'
-                      : 'Count plastic bonos recovered from the locked Bar, Kitchen, or Jebena Buna drop box.'}
-                  </p>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {language === 'am' ? 'ክፍል ይምረጡ (Station LOV)' : 'Select Station (LOV)'}
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {DROPBOX_STATIONS.map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setDropStation(st)}
+                        className={`py-2 px-3 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                          dropStation === st
+                            ? 'bg-[#D97706] text-white border-[#D97706]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  {language === 'am' ? 'ክፍል ይምረጡ (Station LOV)' : 'Select Station (LOV)'}
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {DROPBOX_STATIONS.map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setDropStation(st)}
-                      className={`py-2 px-3 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
-                        dropStation === st
-                          ? 'bg-[#D97706] text-white border-[#D97706]'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
-                      }`}
-                    >
-                      {st}
-                    </button>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                  {STANDARD_BONO_VALUES.map((val) => (
+                    <div key={val} className="p-2.5 rounded-lg bg-amber-50/50 border border-amber-200">
+                      <div className="font-mono font-bold text-[#D97706] mb-1">{val} ETB</div>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={dropDenomQtys[val] ?? ''}
+                        onChange={(e) =>
+                          setDropDenomQtys((prev) => ({ ...prev, [val]: e.target.value }))
+                        }
+                        placeholder="Qty"
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded font-mono tabular-nums"
+                      />
+                    </div>
                   ))}
                 </div>
-              </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                {STANDARD_BONO_VALUES.map((val) => (
-                  <div key={val} className="p-2.5 rounded-lg bg-amber-50/50 border border-amber-200">
-                    <div className="font-mono font-bold text-[#D97706] mb-1">{val} ETB</div>
+                <div className="flex flex-wrap items-end gap-2 text-xs">
+                  <div className="flex-1 min-w-[110px]">
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Custom ETB Value
+                    </label>
                     <input
                       type="number"
-                      min="0"
-                      step="1"
-                      value={dropDenomQtys[val] ?? ''}
-                      onChange={(e) =>
-                        setDropDenomQtys((prev) => ({ ...prev, [val]: e.target.value }))
-                      }
-                      placeholder="Qty"
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded font-mono tabular-nums"
+                      min="1"
+                      value={customDenomValue}
+                      onChange={(e) => setCustomDenomValue(e.target.value)}
+                      placeholder="e.g. 150"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono"
                     />
                   </div>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-end gap-2 text-xs">
-                <div className="flex-1 min-w-[110px]">
-                  <label className="block font-semibold text-slate-600 mb-1">
-                    Custom ETB Value
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={customDenomValue}
-                    onChange={(e) => setCustomDenomValue(e.target.value)}
-                    placeholder="e.g. 150"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono"
-                  />
-                </div>
-                <div className="w-24">
-                  <label className="block font-semibold text-slate-600 mb-1">Qty</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={customDenomQty}
-                    onChange={(e) => setCustomDenomQty(e.target.value)}
-                    placeholder="Qty"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAddCustomDenom}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-[#D97706] border border-amber-200 font-bold rounded-lg cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Custom</span>
-                </button>
-              </div>
-
-              {customLines.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 text-xs">
-                  {customLines.map((cl, idx) => (
-                    <span
-                      key={`${cl.bonoValue}-${idx}`}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 border border-amber-200 rounded-lg font-mono"
-                    >
-                      {cl.quantity}×{cl.bonoValue} ETB
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCustomLines((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                        className="text-rose-600 cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <input
-                type="text"
-                value={dropNotes}
-                onChange={(e) => setDropNotes(e.target.value)}
-                placeholder={
-                  language === 'am'
-                    ? 'ማስታወሻ (አማራጭ) - ምሳሌ፡ የምሽት ፈረቃ ቆጠራ'
-                    : 'Count notes (optional, e.g., Evening box opening)'
-                }
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-              />
-
-              <button
-                type="submit"
-                className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 text-white text-xs font-bold rounded-xl cursor-pointer transition-colors"
-              >
-                {language === 'am'
-                  ? `የ${dropStation} ድሮፕ ቦክስ ቆጠራ አስቀምጥ`
-                  : `Save ${dropStation} Drop Box Count`}
-              </button>
-            </form>
-
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="px-5 py-3.5 border-b border-slate-200 bg-amber-50/70 flex items-center justify-between">
-                <span className="text-sm font-bold text-slate-900">
-                  {language === 'am'
-                    ? `የተመዘገቡ የድሮፕ ቦክስ ቆጠራዎች (${dayDropBoxLogs.length})`
-                    : `Recorded Drop Box Counts (${dayDropBoxLogs.length})`}
-                </span>
-                <span className="text-xs font-mono font-bold text-[#D97706] tabular-nums">
-                  {formatETB(threeWaySummary.dropBoxPhysicalTotal)}
-                </span>
-              </div>
-              <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto text-xs">
-                {dayDropBoxLogs.length === 0 ? (
-                  <div className="py-10 text-center text-slate-500">
-                    {language === 'am'
-                      ? 'ለተመረጠው ቀን የተመዘገበ የድሮፕ ቦክስ ቆጠራ የለም።'
-                      : 'No physical Drop Box counts recorded for this date yet.'}
+                  <div className="w-24">
+                    <label className="block font-semibold text-slate-600 mb-1">Qty</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={customDenomQty}
+                      onChange={(e) => setCustomDenomQty(e.target.value)}
+                      placeholder="Qty"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono"
+                    />
                   </div>
-                ) : (
-                  dayDropBoxLogs.map((entry) => (
-                    <div key={entry.id} className="p-4 flex items-start justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className="font-bold text-slate-900">
-                          {entry.station} Box · {entry.createdBy}
-                        </div>
-                        <div className="font-mono text-slate-600">
-                          {formatDenominationSummary(entry.denominations ?? [])}
-                        </div>
-                        {entry.notes && <div className="text-slate-500">{entry.notes}</div>}
-                      </div>
-                      <div className="font-mono font-bold text-[#2E5A3D] tabular-nums shrink-0">
-                        {formatETB(entry.collectedCash ?? entry.expectedCash ?? 0)}
-                      </div>
-                    </div>
-                  ))
+                  <button
+                    type="button"
+                    onClick={handleAddCustomDenom}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-[#D97706] border border-amber-200 font-bold rounded-lg cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Custom</span>
+                  </button>
+                </div>
+
+                {customLines.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 text-xs">
+                    {customLines.map((cl, idx) => (
+                      <span
+                        key={`${cl.bonoValue}-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 border border-amber-200 rounded-lg font-mono"
+                      >
+                        {cl.quantity}×{cl.bonoValue} ETB
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCustomLines((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-rose-600 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
                 )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {language === 'am' ? 'የከፈተው ሰው (Opened By)' : 'Opened By (Seal Opener)'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={dropOpenedBy}
+                      onChange={(e) => setDropOpenedBy(e.target.value)}
+                      placeholder={activeUser.name}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {language === 'am' ? 'ማስታወሻ (አማራጭ)' : 'Count Notes (Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={dropNotes}
+                      onChange={(e) => setDropNotes(e.target.value)}
+                      placeholder={
+                        language === 'am'
+                          ? 'ምሳሌ፡ የምሽት ፈረቃ ቆጠራ'
+                          : 'e.g., Evening shift box opening'
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busyKey !== null}
+                  className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer transition-colors"
+                >
+                  {language === 'am'
+                    ? `የ${dropStation} ድሮፕ ቦክስ ቆጠራ አስቀምጥ`
+                    : `Save ${dropStation} Drop Box Count`}
+                </button>
+              </form>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="px-5 py-3.5 border-b border-slate-200 bg-amber-50/70 flex items-center justify-between">
+                  <span className="text-sm font-bold text-slate-900">
+                    {language === 'am'
+                      ? `የተመዘገቡ የድሮፕ ቦክስ ቆጠራዎች (${dayDropBoxLogs.length})`
+                      : `Recorded Drop Box Counts (${dayDropBoxLogs.length})`}
+                  </span>
+                  <span className="text-xs font-mono font-bold text-[#D97706] tabular-nums">
+                    {formatETB(threeWaySummary.dropBoxPhysicalTotal)}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto text-xs">
+                  {dayDropBoxLogs.length === 0 ? (
+                    <div className="py-10 text-center text-slate-500">
+                      {language === 'am'
+                        ? 'ለተመረጠው ቀን የተመዘገበ የድሮፕ ቦክስ ቆጠራ የለም።'
+                        : 'No physical Drop Box counts recorded for this date yet.'}
+                    </div>
+                  ) : (
+                    dayDropBoxLogs.map((entry) => (
+                      <div key={entry.id} className="p-4 flex items-start justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-slate-900">
+                            {entry.station} Box · Opened by {entry.openedBy || entry.createdBy}
+                          </div>
+                          <div className="font-mono text-slate-600">
+                            {formatDenominationSummary(entry.denominations ?? [])}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Logged by {entry.createdBy}
+                            {entry.openedAt
+                              ? ` · Confirmed ${new Date(entry.openedAt).toLocaleString()}`
+                              : ''}
+                          </div>
+                          {entry.notes && <div className="text-slate-500">{entry.notes}</div>}
+                        </div>
+                        <div className="font-mono font-bold text-[#2E5A3D] tabular-nums shrink-0">
+                          {formatETB(entry.collectedCash ?? entry.expectedCash ?? 0)}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
       {/* =================================================================== */}
-      {/* TASK 2: BONO EXCEPTION LOGGER & ON-DEMAND AUDIT TRAIL TABLES        */}
+      {/* TASK 2: BONO EXCEPTION LOGGER, HIGH-VALUE ALERTS & AUDIT TRAIL      */}
       {/* =================================================================== */}
       {currentTask === 'audit_logs' && (
-        <div className="space-y-6">
-          {/* Bono Exception Logger */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 no-print">
-            <form
-              onSubmit={handleSaveException}
-              className="bg-white border border-amber-200 rounded-xl p-5 space-y-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-xs"
-            >
-              <div className="flex items-center gap-2.5 pb-2.5 border-b border-amber-100">
-                <FileWarning className="w-5 h-5 text-[#D97706]" />
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    {language === 'am' ? 'የቦኖ ልዩነት መመዝገቢያ' : 'Bono Exception Logger'}
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    {language === 'am'
-                      ? 'ያልተከፈለ መውጣት (Walk-Out)፣ ተጨማሪ ገንዘብ ወይም የቦኖ ስህተትን ይመዝግቡ።'
-                      : 'Log Customer Walk-Out, Excess Cash/Bono, Improper Handling, or Order/Void Errors.'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Exception Type (LOV)
-                  </label>
-                  <select
-                    value={excType}
-                    onChange={(e) => setExcType(e.target.value as BonoExceptionType)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    {EXCEPTION_TYPES.map((et) => (
-                      <option key={et} value={et}>
-                        {et}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Station (Optional LOV)
-                  </label>
-                  <select
-                    value={excStation}
-                    onChange={(e) => setExcStation(e.target.value as '' | BonoStation)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="">All / Unspecified</option>
-                    {DROPBOX_STATIONS.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Waiter / Staff (Optional LOV)
-                  </label>
-                  <select
-                    value={excWaiterId}
-                    onChange={(e) => setExcWaiterId(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="">No specific waiter</option>
-                    {waiterOptions.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name} ({t.roles[w.role]})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Variance / Amount (ETB)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={excAmount}
-                    onChange={(e) => setExcAmount(e.target.value)}
-                    placeholder="e.g. 200"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Explanation / Audit Notes (Required)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={excNotes}
-                  onChange={(e) => setExcNotes(e.target.value)}
-                  placeholder="Describe incident, table #, or bono serial variance..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-xl cursor-pointer transition-colors"
-              >
-                {language === 'am' ? 'ልዩነቱን መዝግብ' : 'Log Bono Exception'}
-              </button>
-            </form>
-
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="px-5 py-3.5 border-b border-slate-200 bg-amber-50/70 flex items-center justify-between">
-                <span className="text-sm font-bold text-slate-900">
-                  {language === 'am'
-                    ? `የተመዘገቡ የቦኖ ልዩነቶች (${bonoExceptions.length})`
-                    : `Logged Bono Exceptions (${bonoExceptions.length})`}
-                </span>
-              </div>
-              <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto text-xs">
-                {bonoExceptions.length === 0 ? (
-                  <div className="py-10 text-center text-slate-500">
-                    {language === 'am'
-                      ? 'ምንም የተመዘገበ የቦኖ ልዩነት የለም።'
-                      : 'No bono exceptions flagged.'}
-                  </div>
-                ) : (
-                  bonoExceptions.map((ex) => (
-                    <div key={ex.id} className="p-4 flex items-start justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className="font-bold text-rose-700">
-                          {ex.exceptionType ?? 'Exception'}
-                          {ex.station ? ` · ${ex.station}` : ''}
-                          {ex.waiterName ? ` · ${ex.waiterName}` : ''}
-                        </div>
-                        <div className="text-slate-700">{ex.notes}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {formatDisplayDate(ex.date, calendarMode, language)} · Logged by{' '}
-                          {ex.createdBy}
-                        </div>
-                      </div>
-                      <div className="font-mono font-bold text-rose-700 tabular-nums shrink-0">
-                        {formatETB(ex.expectedCash ?? 0)}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Audit Inspection Selector Buttons */}
-          <div className="bg-white border border-amber-200 rounded-xl p-4 flex flex-wrap gap-2 no-print shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="space-y-4">
+          {/* Unified Single-View Audit Selector Bar */}
+          <div className="bg-white border border-amber-200 rounded-xl p-3.5 flex flex-wrap gap-1.5 no-print shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <button
               type="button"
-              onClick={() => toggleView('transactions')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+              onClick={() => selectInspectView('transactions')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
                 activeInspect === 'transactions'
                   ? 'bg-[#D97706] text-white border-[#D97706]'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
               }`}
             >
-              {activeInspect === 'transactions' ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span>
-                {language === 'am'
-                  ? `ግብይቶች (${db.transactions.length})`
-                  : `Transactions (${db.transactions.length})`}
-              </span>
+              {language === 'am'
+                ? `ግብይቶች (${db.transactions.length})`
+                : `Transactions (${db.transactions.length})`}
             </button>
 
             <button
               type="button"
-              onClick={() => toggleView('bonos')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+              onClick={() => selectInspectView('bonos')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
                 activeInspect === 'bonos'
                   ? 'bg-[#D97706] text-white border-[#D97706]'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
               }`}
             >
-              <ReceiptText className="w-3.5 h-3.5" />
-              <span>
-                {language === 'am'
-                  ? `ቦኖ እና የተሰረዙ (${db.kitchenBonos.length + db.barSales.length})`
-                  : `Bonos & Voids (${db.kitchenBonos.length + db.barSales.length})`}
-              </span>
+              {language === 'am'
+                ? `ቦኖ እና የተሰረዙ (${db.kitchenBonos.length + db.barSales.length})`
+                : `Bonos & Voids (${db.kitchenBonos.length + db.barSales.length})`}
             </button>
 
             <button
               type="button"
-              onClick={() => toggleView('movements')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+              onClick={() => selectInspectView('log_exception')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                activeInspect === 'log_exception'
+                  ? 'bg-[#D97706] text-white border-[#D97706]'
+                  : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
+              }`}
+            >
+              {language === 'am'
+                ? `የቦኖ ልዩነት (${bonoExceptions.length})`
+                : `Log Exception (${bonoExceptions.length})`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectInspectView('high_value')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                activeInspect === 'high_value'
+                  ? 'bg-[#D97706] text-white border-[#D97706]'
+                  : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
+              }`}
+            >
+              {language === 'am'
+                ? `ከፍተኛ ዋጋ >= 200 (${highValueAlerts.length})`
+                : `High-Value Alerts (${highValueAlerts.length})`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectInspectView('movements')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
                 activeInspect === 'movements'
                   ? 'bg-[#D97706] text-white border-[#D97706]'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
               }`}
             >
-              {activeInspect === 'movements' ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span>
-                {language === 'am'
-                  ? `የስቶክ እንቅስቃሴ (${db.movements.length})`
-                  : `Stock Movements (${db.movements.length})`}
-              </span>
+              {language === 'am'
+                ? `የስቶክ እንቅስቃሴ (${db.movements.length})`
+                : `Stock Movements (${db.movements.length})`}
             </button>
 
             <button
               type="button"
-              onClick={() => toggleView('reconciliations')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+              onClick={() => selectInspectView('reconciliations')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
                 activeInspect === 'reconciliations'
                   ? 'bg-[#D97706] text-white border-[#D97706]'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
               }`}
             >
-              {activeInspect === 'reconciliations' ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span>
-                {language === 'am'
-                  ? `የስቶር ማተሳሰቢያ (${db.storeReconciliations.length})`
-                  : `Store Reconciliations (${db.storeReconciliations.length})`}
-              </span>
+              {language === 'am'
+                ? `የስቶር ማተሳሰቢያ (${db.storeReconciliations.length})`
+                : `Store Reconciliations (${db.storeReconciliations.length})`}
             </button>
 
             <button
               type="button"
-              onClick={() => toggleView('handovers')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+              onClick={() => selectInspectView('handovers')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
                 activeInspect === 'handovers'
                   ? 'bg-[#D97706] text-white border-[#D97706]'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
               }`}
             >
-              {activeInspect === 'handovers' ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span>
-                {language === 'am'
-                  ? `የካሸር እና ባለቤት ርክክብ (${db.cashierHandovers.length + db.financeSubmissions.length})`
-                  : `Handovers (${db.cashierHandovers.length + db.financeSubmissions.length})`}
-              </span>
+              {language === 'am'
+                ? `ርክክቦች (${db.cashierHandovers.length + db.financeSubmissions.length})`
+                : `Handovers (${db.cashierHandovers.length + db.financeSubmissions.length})`}
             </button>
 
             <button
               type="button"
-              onClick={() => toggleView('bottles')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+              onClick={() => selectInspectView('bottles')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
                 activeInspect === 'bottles'
                   ? 'bg-[#D97706] text-white border-[#D97706]'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
               }`}
             >
-              <Repeat className="w-3.5 h-3.5" />
-              <span>
-                {language === 'am'
-                  ? `የጠርሙስ ሚዛን (${db.bottleReturns.length})`
-                  : `Empty Bottles (${db.bottleReturns.length})`}
-              </span>
+              {language === 'am'
+                ? `የጠርሙስ ሚዛን (${db.bottleReturns.length})`
+                : `Empty Bottles (${db.bottleReturns.length})`}
             </button>
 
             <button
               type="button"
-              onClick={() => toggleView('day_locks')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+              onClick={() => selectInspectView('day_locks')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
                 activeInspect === 'day_locks'
                   ? 'bg-[#D97706] text-white border-[#D97706]'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
               }`}
             >
-              <Lock className="w-3.5 h-3.5" />
-              <span>
-                {language === 'am'
-                  ? `የተዘጉ ቀናት (${db.dayLocks.filter((d) => d.locked).length})`
-                  : `Day Locks (${db.dayLocks.filter((d) => d.locked).length})`}
-              </span>
+              {language === 'am'
+                ? `የተዘጉ ቀናት (${db.dayLocks.filter((d) => d.locked).length})`
+                : `Day Locks (${db.dayLocks.filter((d) => d.locked).length})`}
             </button>
 
             <button
               type="button"
-              onClick={() => toggleView('audit_trail')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+              onClick={() => selectInspectView('audit_trail')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
                 activeInspect === 'audit_trail'
                   ? 'bg-[#D97706] text-white border-[#D97706]'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
               }`}
             >
-              {activeInspect === 'audit_trail' ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span>
-                {language === 'am'
-                  ? `የሲስተም ኦዲት ታሪክ (${db.auditLogs.length})`
-                  : `System Audit Trail (${db.auditLogs.length})`}
-              </span>
+              {language === 'am'
+                ? `የሲስተም ኦዲት ታሪክ (${db.auditLogs.length})`
+                : `System Audit Trail (${db.auditLogs.length})`}
             </button>
           </div>
 
-          {activeInspect === null && (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2 text-xs text-slate-600">
-              <ShieldCheck className="w-8 h-8 text-[#D97706] mx-auto" />
-              <div className="text-sm font-bold text-slate-900">
-                {language === 'am'
-                  ? 'ለመመርመር ከላይ አንዱን ቁልፍ ይጫኑ'
-                  : 'Select any Audit Inspection button above to view records on demand'}
+          {activeInspect === 'log_exception' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 no-print">
+              <form
+                onSubmit={handleSaveException}
+                className="bg-white border border-amber-200 rounded-xl p-5 space-y-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-xs"
+              >
+                <div className="flex items-center gap-2.5 pb-2.5 border-b border-amber-100">
+                  <FileWarning className="w-5 h-5 text-[#D97706]" />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {language === 'am' ? 'የቦኖ ልዩነት መመዝገቢያ' : 'Bono Exception Logger'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      {language === 'am'
+                        ? 'ያልተከፈለ መውጣት (Walk-Out)፣ ተጨማሪ ገንዘብ ወይም የቦኖ ስህተትን ይመዝግቡ።'
+                        : 'Log Customer Walk-Out, Excess Cash/Bono, Improper Handling, or Order/Void Errors.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Exception Type (LOV)
+                    </label>
+                    <select
+                      value={excType}
+                      onChange={(e) => setExcType(e.target.value as BonoExceptionType)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {EXCEPTION_TYPES.map((et) => (
+                        <option key={et} value={et}>
+                          {et}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Station (Optional LOV)
+                    </label>
+                    <select
+                      value={excStation}
+                      onChange={(e) => setExcStation(e.target.value as '' | BonoStation)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">All / Unspecified</option>
+                      {DROPBOX_STATIONS.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Waiter / Staff (Optional LOV)
+                    </label>
+                    <select
+                      value={excWaiterId}
+                      onChange={(e) => setExcWaiterId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">No specific waiter</option>
+                      {waiterOptions.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {language === 'am' ? w.amharicName || w.name : w.badgeLabel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Variance / Amount (ETB)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={excAmount}
+                      onChange={(e) => setExcAmount(e.target.value)}
+                      placeholder="e.g. 200"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Explanation / Audit Notes (Required)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={excNotes}
+                    onChange={(e) => setExcNotes(e.target.value)}
+                    placeholder="Describe incident, table #, or bono serial variance..."
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busyKey !== null}
+                  className="w-full py-2.5 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-xl cursor-pointer transition-colors"
+                >
+                  {language === 'am' ? 'ልዩነቱን መዝግብ' : 'Log Bono Exception'}
+                </button>
+              </form>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="px-5 py-3.5 border-b border-slate-200 bg-amber-50/70 flex items-center justify-between">
+                  <span className="text-sm font-bold text-slate-900">
+                    {language === 'am'
+                      ? `የተመዘገቡ የቦኖ ልዩነቶች (${bonoExceptions.length})`
+                      : `Logged Bono Exceptions (${bonoExceptions.length})`}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto text-xs">
+                  {bonoExceptions.length === 0 ? (
+                    <div className="py-10 text-center text-slate-500">
+                      {language === 'am'
+                        ? 'ምንም የተመዘገበ የቦኖ ልዩነት የለም።'
+                        : 'No bono exceptions flagged.'}
+                    </div>
+                  ) : (
+                    bonoExceptions.map((ex) => (
+                      <div key={ex.id} className="p-4 flex items-start justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-rose-700">
+                            {ex.exceptionType ?? 'Exception'}
+                            {ex.station ? ` · ${ex.station}` : ''}
+                            {ex.waiterName ? ` · ${ex.waiterName}` : ''}
+                          </div>
+                          <div className="text-slate-700">{ex.notes}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {formatDisplayDate(ex.date, calendarMode, language)} · Logged by{' '}
+                            {ex.createdBy}
+                          </div>
+                        </div>
+                        <div className="font-mono font-bold text-rose-700 tabular-nums shrink-0">
+                          {formatETB(ex.expectedCash ?? 0)}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-              <p className="text-slate-500">
-                {language === 'am'
-                  ? 'ገጹ ንጹህ እንዲሆን ዝርዝር ሰንጠረዦች ሲጠየቁ ብቻ ይከፈታሉ።'
-                  : 'Detailed tables remain hidden until requested to keep your workspace clutter-free.'}
-              </p>
+            </div>
+          )}
+
+          {activeInspect === 'high_value' && (
+            <div className="bg-white border border-amber-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="px-5 py-3.5 border-b border-amber-100 bg-amber-50/70 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#D97706]" />
+                  <span className="text-sm font-bold text-slate-900">
+                    {language === 'am'
+                      ? `ከፍተኛ ዋጋ ያላቸው የቦኖ እንቅስቃሴዎች >= 200 ብር (${highValueAlerts.length})`
+                      : `High-Value Bono Alerts >= 200 ETB (${highValueAlerts.length})`}
+                  </span>
+                </div>
+                <TableExportBar
+                  onExportCsv={() =>
+                    exportToCSV(
+                      `high-value-bono-alerts-${auditDate}`,
+                      ['Date', 'Event Type', 'Waiter / Cashier', 'Denominations', 'Expected (ETB)', 'Collected (ETB)', 'Recorded By'],
+                      highValueAlerts.map((e) => [
+                        e.date,
+                        e.eventType,
+                        e.waiterName || e.cashierName || '-',
+                        formatDenominationSummary(e.denominations ?? []),
+                        e.expectedCash ?? 0,
+                        e.collectedCash ?? 0,
+                        e.createdBy,
+                      ])
+                    )
+                  }
+                />
+              </div>
+              {highValueAlerts.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  {language === 'am'
+                    ? 'ምንም ከፍተኛ ዋጋ ያለው (200/500 ብር) የቦኖ እንቅስቃሴ አልተመዘገበም።'
+                    : 'No high-value (>= 200 ETB) bono issuances or settlements logged yet.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto text-xs">
+                  {highValueAlerts.slice(0, 50).map((entry) => (
+                    <div key={entry.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-bold text-slate-900">
+                          {entry.eventType} · {entry.waiterName || entry.cashierName}
+                        </div>
+                        <div className="text-slate-600 font-mono">
+                          {formatDisplayDate(entry.date, calendarMode, language)} ·{' '}
+                          {formatDenominationSummary(entry.denominations ?? [])}
+                        </div>
+                      </div>
+                      <div className="font-mono font-bold text-[#D97706] tabular-nums shrink-0">
+                        {formatETB(entry.collectedCash ?? entry.expectedCash ?? 0)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1440,30 +1730,54 @@ export const AuditModule: React.FC = () => {
               )}
 
               {activeInspect === 'bottles' && (
-                <div className="flex flex-wrap items-center gap-1">
-                  {(
-                    [
-                      { id: 'ALL', label: language === 'am' ? 'ሁሉም' : 'All Sides' },
-                      { id: 'Customer', label: language === 'am' ? 'ለደንበኛ የተሰጠ' : 'Given to Customer' },
-                      {
-                        id: 'Beer Distributor',
-                        label: language === 'am' ? 'ከቢራ አከፋፋዮች' : 'From Beer Distributors',
-                      },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setBottleSideFilter(f.id)}
-                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer ${
-                        bottleSideFilter === f.id
-                          ? 'bg-[#D97706] text-white border-[#D97706]'
-                          : 'bg-white text-slate-700 border-slate-300'
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: 'ALL', label: language === 'am' ? 'ሁሉም' : 'All Sides' },
+                        { id: 'Customer', label: language === 'am' ? 'ለደንበኛ የተሰጠ' : 'Given to Customer' },
+                        {
+                          id: 'Beer Distributor',
+                          label: language === 'am' ? 'ከቢራ አከፋፋዮች' : 'From Beer Distributors',
+                        },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setBottleSideFilter(f.id)}
+                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer ${
+                          bottleSideFilter === f.id
+                            ? 'bg-[#D97706] text-white border-[#D97706]'
+                            : 'bg-white text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'ALL', label: language === 'am' ? 'ሁሉም መለኪያ' : 'All Units' },
+                        { id: 'Bottle', label: language === 'am' ? 'ነጠላ ጠርሙስ' : 'Single Bottles' },
+                        { id: 'Crate', label: language === 'am' ? 'ሳጥን' : 'Crates' },
+                      ] as const
+                    ).map((uTab) => (
+                      <button
+                        key={uTab.id}
+                        type="button"
+                        onClick={() => setBottleUnitFilter(uTab.id)}
+                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer ${
+                          bottleUnitFilter === uTab.id
+                            ? 'bg-[#4D7C5B] text-white border-[#4D7C5B]'
+                            : 'bg-white text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        {uTab.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -1746,19 +2060,25 @@ export const AuditModule: React.FC = () => {
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
+                                  disabled={busyKey !== null}
                                   onClick={() =>
-                                    updateBottleReturnProgress({ entryId: b.id, action: 'partial' })
+                                    runLocked(`audit-part-${b.id}`, () => {
+                                      updateBottleReturnProgress({ entryId: b.id, action: 'partial' });
+                                    })
                                   }
-                                  className="px-2.5 py-1 bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 font-bold rounded cursor-pointer whitespace-nowrap"
+                                  className="px-2.5 py-1 bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 disabled:opacity-50 font-bold rounded cursor-pointer whitespace-nowrap"
                                 >
                                   {language === 'am' ? 'ተመለሰ በከፊል' : 'Partial Return'}
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={busyKey !== null}
                                   onClick={() =>
-                                    updateBottleReturnProgress({ entryId: b.id, action: 'full' })
+                                    runLocked(`audit-full-${b.id}`, () => {
+                                      updateBottleReturnProgress({ entryId: b.id, action: 'full' });
+                                    })
                                   }
-                                  className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded cursor-pointer whitespace-nowrap"
+                                  className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold rounded cursor-pointer whitespace-nowrap"
                                 >
                                   {language === 'am' ? 'ተመለሰ በሙሉ' : 'Full Return'}
                                 </button>
@@ -1932,38 +2252,353 @@ export const AuditModule: React.FC = () => {
       {/* TASK 3: USERS, PASSWORDS, QR MENU & BACKUP TOOLS                    */}
       {/* =================================================================== */}
       {currentTask === 'admin_tools' && (
-        <div className="space-y-6">
-          {/* Digital QR Menu Launcher */}
-          <div className="bg-white border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 text-[#D97706] flex items-center justify-center shrink-0">
-                <QrCode className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  {language === 'am'
-                    ? 'የሲዳማ ረድኤት ሆቴል ዲጂታል QR ሜኑ'
-                    : 'Sidama Rediet Hotel — Digital QR Menu'}
-                </h3>
-                <p className="text-xs text-slate-600">
-                  {language === 'am'
-                    ? 'ለጠረጴዛ QR ኮድ ማተም እና የእንግዶች ሜኑ መመልከት (ቡና ብቻ፣ ጁስ የለም)።'
-                    : 'Generate & print table QR codes or open the public ETB menu (Coffee Only, No Juices).'}
-                </p>
-              </div>
+        <div className="space-y-4">
+          <div className="bg-white border border-amber-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 no-print shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="inline-flex flex-wrap gap-1.5 p-1 bg-[#F8FAFC] border border-slate-200 rounded-xl">
+              {permissions.canManageUsers && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setAdminSubTab('rights')}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                      adminSubTab === 'rights'
+                        ? 'bg-[#D97706] text-white'
+                        : 'text-slate-700 hover:bg-amber-50'
+                    }`}
+                  >
+                    {language === 'am' ? 'የሚና መብቶች እና ይለፍ ቃል' : 'Role Rights & Passwords'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdminSubTab('accounts')}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                      adminSubTab === 'accounts'
+                        ? 'bg-[#D97706] text-white'
+                        : 'text-slate-700 hover:bg-amber-50'
+                    }`}
+                  >
+                    {language === 'am'
+                      ? `የሰራተኞች መግቢያ (${db.users.length})`
+                      : `Staff Login Accounts (${db.users.length})`}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setAdminSubTab('qr_menu')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  adminSubTab === 'qr_menu'
+                    ? 'bg-[#D97706] text-white'
+                    : 'text-slate-700 hover:bg-amber-50'
+                }`}
+              >
+                {language === 'am' ? 'ዲጂታል QR ሜኑ' : 'QR Menu & Availability'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdminSubTab('backup')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  adminSubTab === 'backup'
+                    ? 'bg-[#D97706] text-white'
+                    : 'text-slate-700 hover:bg-amber-50'
+                }`}
+              >
+                {language === 'am' ? 'ባክአፕ እና ዳታ ማጽጃ' : 'Backup & Data Tools'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setQrModalOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-xl cursor-pointer shrink-0"
-            >
-              <QrCode className="w-4 h-4" />
-              <span>{language === 'am' ? 'QR ሜኑ ክፈት / አትም' : 'Open & Print QR Menu'}</span>
-            </button>
           </div>
 
-          {/* Staff Accounts (RBAC & Username/Password Management) */}
-          {permissions.canManageUsers && (
+          {adminSubTab === 'qr_menu' && (
+            <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] no-print">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-3 border-b border-amber-100">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-100 text-[#D97706] flex items-center justify-center shrink-0">
+                    <QrCode className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {language === 'am'
+                        ? 'የሲዳማ ረድኤት ሆቴል ዲጂታል QR ሜኑ'
+                        : 'Sidama Rediet Hotel — Digital QR Menu & Daily Availability'}
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      {language === 'am'
+                        ? 'ለጠረጴዛ QR ኮድ ማተም እና የዛሬ አቅርቦት መቆጣጠሪያ (ቡና ብቻ፣ ጁስ የለም)።'
+                        : 'Print table QR codes or mark sold-out items unavailable for today without changing prices.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <input
+                    type="text"
+                    value={qrMenuSearch}
+                    onChange={(e) => setQrMenuSearch(e.target.value)}
+                    placeholder={language === 'am' ? 'ሜኑ ፈልግ...' : 'Search menu item...'}
+                    className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg w-52"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setQrModalOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>{language === 'am' ? 'QR ሜኑ ክፈት / አትም' : 'Open & Print QR Menu'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-96 overflow-y-auto text-xs">
+                {db.menuItems
+                  .filter((m) => {
+                    const s = qrMenuSearch.trim().toLowerCase();
+                    if (!s) return true;
+                    return (
+                      m.name.toLowerCase().includes(s) ||
+                      m.amharicName.toLowerCase().includes(s) ||
+                      m.code.toLowerCase().includes(s)
+                    );
+                  })
+                  .map((item) => {
+                    const isOutToday = !item.available || item.unavailableDate === todayISO;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${
+                          isOutToday
+                            ? 'bg-rose-50/70 border-rose-200'
+                            : 'bg-slate-50/60 border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">
+                            {language === 'am' ? item.amharicName || item.name : item.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono">
+                            {item.code} · {formatETB(item.price, false)} ETB
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyKey !== null}
+                          onClick={() =>
+                            runLocked(`audit-qr-toggle-${item.id}`, () => {
+                              markMenuUnavailableToday(item.id);
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold border cursor-pointer shrink-0 disabled:opacity-50 ${
+                            isOutToday
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-white text-rose-700 border-rose-300 hover:bg-rose-50'
+                          }`}
+                        >
+                          {isOutToday
+                            ? language === 'am'
+                              ? 'አለ / አብራ'
+                              : 'Available'
+                            : language === 'am'
+                            ? 'ለዛሬ አልቋል'
+                            : 'Out Today'}
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
+          {permissions.canManageUsers && adminSubTab === 'rights' && (
+            <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-xs no-print">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-amber-100">
+                <div className="flex items-center gap-2 font-bold text-slate-900">
+                  <ShieldCheck className="w-4 h-4 text-[#D97706]" />
+                  <span className="text-sm">
+                    {language === 'am'
+                      ? 'የሚና መብቶች እና የይለፍ ቃል ማስተካከያ (Firestore)'
+                      : 'Role Rights & Passwords Matrix (Firestore Synced)'}
+                  </span>
+                </div>
+                <select
+                  value={matrixRole}
+                  onChange={(e) => loadRoleIntoMatrix(e.target.value as UserRole)}
+                  className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold text-xs"
+                >
+                  {(Object.keys(ROLE_DISPLAY_META) as UserRole[])
+                    .filter((r) => activeUser.role === 'owner' || (r !== 'owner' && r !== 'itadmin'))
+                    .map((r) => (
+                      <option key={r} value={r}>
+                        {language === 'am'
+                          ? `${ROLE_DISPLAY_META[r].amharicLabel} (${ROLE_DISPLAY_META[r].label})`
+                          : ROLE_DISPLAY_META[r].label}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="space-y-2.5">
+                  <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={matrixActive}
+                      disabled={matrixRole === 'owner'}
+                      onChange={(e) => setMatrixActive(e.target.checked)}
+                      className="rounded border-slate-300 text-[#D97706]"
+                    />
+                    <span>
+                      {language === 'am' ? 'ይህ ሚና ንቁ ነው (Active)' : 'Role Access Enabled (Active)'}
+                    </span>
+                  </label>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {language === 'am' ? 'አዲስ የሚና ይለፍ ቃል (አማራጭ)' : 'New Role Password (Optional)'}
+                    </label>
+                    <input
+                      type="password"
+                      value={matrixNewPassword}
+                      onChange={(e) => setMatrixNewPassword(e.target.value)}
+                      placeholder={
+                        language === 'am'
+                          ? 'ለመቀየር ቢያንስ 4 ቁምፊ ያስገቡ'
+                          : 'Enter 4+ chars to update password'
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-semibold text-slate-700 mb-1.5">
+                    {language === 'am' ? 'የሚታዩ ሞጁሎች (Modules)' : 'Allowed Workspace Modules'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        'owner_manager',
+                        'cashier',
+                        'store',
+                        'bar',
+                        'kitchen',
+                        'finance',
+                        'audit',
+                      ] as AppModule[]
+                    ).map((mod) => {
+                      const checked = matrixModules.includes(mod);
+                      return (
+                        <label
+                          key={mod}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                            checked
+                              ? 'bg-amber-50 border-[#D97706] text-amber-900'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setMatrixModules((prev) =>
+                                prev.includes(mod) ? prev.filter((m) => m !== mod) : [...prev, mod]
+                              )
+                            }
+                            className="rounded border-slate-300 text-[#D97706]"
+                          />
+                          <span>{mod}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-semibold text-slate-700 mb-1.5">
+                    {language === 'am' ? 'ቁልፍ ፈቃዶች (Capabilities)' : 'Key Role Capabilities'}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 max-h-28 overflow-y-auto pr-1">
+                    {(
+                      [
+                        ['canManageUsers', 'Manage Users & Passwords'],
+                        ['canApproveExpenses', 'Approve Expenses'],
+                        ['canRunPayroll', 'Run / Approve Payroll'],
+                        ['canManageInventory', 'Manage Store Inventory'],
+                        ['canManageMenu', 'Manage Menu & Availability'],
+                        ['canProcessPosPayment', 'Cashier Bono Settlement'],
+                        ['canRecordSales', 'Record Station Sales'],
+                      ] as Array<[PermissionCapabilityKey, string]>
+                    ).map(([capKey, capLabel]) => (
+                      <label
+                        key={capKey}
+                        className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(matrixCaps[capKey])}
+                          onChange={(e) =>
+                            setMatrixCaps((prev) => ({
+                              ...prev,
+                              [capKey]: e.target.checked,
+                            }))
+                          }
+                          className="rounded border-slate-300 text-[#4D7C5B]"
+                        />
+                        <span>{capLabel}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={busyKey !== null || matrixModules.length === 0}
+                  onClick={() =>
+                    void runAsyncLocked(`audit-save-role-${matrixRole}`, async () => {
+                      if (matrixNewPassword.trim() && matrixNewPassword.trim().length < 4) {
+                        setStatusMessage({
+                          ok: false,
+                          text:
+                            language === 'am'
+                              ? 'የይለፍ ቃል ቢያንስ 4 ቁምፊ መሆን አለበት።'
+                              : 'Role password must be at least 4 characters.',
+                        });
+                        return;
+                      }
+                      const res = await saveRolePermissionConfig({
+                        role: matrixRole,
+                        active: matrixActive,
+                        modules: matrixModules,
+                        capabilities: matrixCaps,
+                        ...(matrixNewPassword.trim()
+                          ? { newPassword: matrixNewPassword.trim() }
+                          : {}),
+                      });
+                      setStatusMessage(
+                        res.ok
+                          ? {
+                              ok: true,
+                              text:
+                                language === 'am'
+                                  ? `የ${ROLE_DISPLAY_META[matrixRole].amharicLabel} መብቶች እና ይለፍ ቃል ተቀምጠዋል።`
+                                  : `Saved rights & password for ${ROLE_DISPLAY_META[matrixRole].label}.`,
+                            }
+                          : { ok: false, text: res.error ?? 'Failed to save role rights.' }
+                      );
+                      if (res.ok) setMatrixNewPassword('');
+                    })
+                  }
+                  className="px-4 py-2 bg-[#4D7C5B] hover:bg-[#3d6349] disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer"
+                >
+                  {busyKey === `audit-save-role-${matrixRole}`
+                    ? '...'
+                    : language === 'am'
+                    ? 'የሚና መብቶችን እና ይለፍ ቃል አስቀምጥ'
+                    : 'Save Role Rights & Password'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {permissions.canManageUsers && adminSubTab === 'accounts' && (
             <div className="bg-white border border-amber-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
               <div className="px-5 py-3.5 bg-amber-50/80 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
@@ -2022,15 +2657,17 @@ export const AuditModule: React.FC = () => {
                           <td className="py-2.5 px-4">
                             <select
                               value={u.role}
-                              disabled={isProtected || cannotEditPrivileged}
-                              onChange={async (e) => {
+                              disabled={isProtected || cannotEditPrivileged || busyKey !== null}
+                              onChange={(e) => {
                                 const nextRole = e.target.value as UserRole;
-                                const res = await updateSystemUser(u.id, { role: nextRole });
-                                setStatusMessage({
-                                  ok: res.ok,
-                                  text: res.ok
-                                    ? `Updated role for ${u.name} to ${t.roles[nextRole]}.`
-                                    : res.error ?? 'Failed to update role.',
+                                void runAsyncLocked(`audit-role-${u.id}`, async () => {
+                                  const res = await updateSystemUser(u.id, { role: nextRole });
+                                  setStatusMessage({
+                                    ok: res.ok,
+                                    text: res.ok
+                                      ? `Updated role for ${u.name} to ${t.roles[nextRole]}.`
+                                      : res.error ?? 'Failed to update role.',
+                                  });
                                 });
                               }}
                               className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs disabled:bg-slate-100 disabled:text-slate-500"
@@ -2054,16 +2691,18 @@ export const AuditModule: React.FC = () => {
                           <td className="py-2.5 px-4">
                             <button
                               type="button"
-                              disabled={isProtected || cannotEditPrivileged}
-                              onClick={async () => {
-                                const res = await updateSystemUser(u.id, { active: !u.active });
-                                if (!res.ok) {
-                                  setStatusMessage({
-                                    ok: false,
-                                    text: res.error ?? 'Failed to update account status.',
-                                  });
-                                }
-                              }}
+                              disabled={isProtected || cannotEditPrivileged || busyKey !== null}
+                              onClick={() =>
+                                void runAsyncLocked(`audit-active-${u.id}`, async () => {
+                                  const res = await updateSystemUser(u.id, { active: !u.active });
+                                  if (!res.ok) {
+                                    setStatusMessage({
+                                      ok: false,
+                                      text: res.error ?? 'Failed to update account status.',
+                                    });
+                                  }
+                                })
+                              }
                               className={`px-2.5 py-1 rounded border font-semibold disabled:opacity-60 disabled:cursor-not-allowed ${
                                 isProtected || cannotEditPrivileged ? '' : 'cursor-pointer'
                               } ${
@@ -2092,17 +2731,20 @@ export const AuditModule: React.FC = () => {
                                   <div className="inline-flex items-center gap-1">
                                     <button
                                       type="button"
-                                      onClick={async () => {
-                                        const res = await deleteSystemUser(u.id);
-                                        setConfirmDeleteUserId(null);
-                                        setStatusMessage({
-                                          ok: res.ok,
-                                          text: res.ok
-                                            ? `Removed account ${u.name}.`
-                                            : res.error ?? 'Failed to remove account.',
-                                        });
-                                      }}
-                                      className="px-2 py-1 bg-rose-600 text-white font-bold rounded cursor-pointer"
+                                      disabled={busyKey !== null}
+                                      onClick={() =>
+                                        void runAsyncLocked(`audit-del-${u.id}`, async () => {
+                                          const res = await deleteSystemUser(u.id);
+                                          setConfirmDeleteUserId(null);
+                                          setStatusMessage({
+                                            ok: res.ok,
+                                            text: res.ok
+                                              ? `Removed account ${u.name}.`
+                                              : res.error ?? 'Failed to remove account.',
+                                          });
+                                        })
+                                      }
+                                      className="px-2 py-1 bg-rose-600 disabled:opacity-50 text-white font-bold rounded cursor-pointer"
                                     >
                                       {language === 'am' ? 'አረጋግጥ' : 'Confirm'}
                                     </button>
@@ -2135,93 +2777,96 @@ export const AuditModule: React.FC = () => {
             </div>
           )}
 
-          {/* Backup, Catalog Sync & Pre-Launch Test Wipe */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="bg-white border border-amber-200 rounded-xl p-5 flex flex-col justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Export JSON Backup</h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  Download a complete JSON snapshot of all Sidama Rediet Hotel records.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => exportDatabaseJSON(db)}
-                className="mt-4 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-[#4D7C5B] hover:bg-[#3d6349] rounded-lg cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>Download Backup (.json)</span>
-              </button>
-            </div>
-
-            <div className="bg-white border border-amber-200 rounded-xl p-5 flex flex-col justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Restore JSON Backup</h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  Restore records from a previously exported JSON backup file.
-                </p>
-              </div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,application/json"
-                onChange={handleImportJSON}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="mt-4 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-800 bg-white border border-amber-200 hover:bg-amber-50 rounded-lg cursor-pointer"
-              >
-                <Upload className="w-4 h-4 text-[#D97706]" />
-                <span>Import Backup File</span>
-              </button>
-            </div>
-          </div>
-
-          {permissions.canCleanTestData && (
-            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div className="text-xs space-y-1">
-                <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Database className="w-4 h-4 text-[#D97706]" />
-                  <span>
-                    {language === 'am'
-                      ? 'የሙከራ ዳታ ማጽጃ እና ካታሎግ መጫኛ'
-                      : 'Pre-Launch Test Data Cleanup & Catalog Sync'}
-                  </span>
+          {adminSubTab === 'backup' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="bg-white border border-amber-200 rounded-xl p-5 flex flex-col justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Export JSON Backup</h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Download a complete JSON snapshot of all Sidama Rediet Hotel records.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => exportDatabaseJSON(db)}
+                    className="mt-4 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-[#4D7C5B] hover:bg-[#3d6349] rounded-lg cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Backup (.json)</span>
+                  </button>
                 </div>
-                <p className="text-slate-600">
-                  {totalOperationalRecords} operational records currently stored. Staff user logins
-                  stay preserved.
-                </p>
+
+                <div className="bg-white border border-amber-200 rounded-xl p-5 flex flex-col justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Restore JSON Backup</h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Restore records from a previously exported JSON backup file.
+                    </p>
+                  </div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleImportJSON}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="mt-4 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-800 bg-white border border-amber-200 hover:bg-amber-50 rounded-lg cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4 text-[#D97706]" />
+                    <span>Import Backup File</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={busyScope !== null}
-                  onClick={handleLoadCleanCatalog}
-                  className="px-3.5 py-2 text-xs font-bold text-slate-800 bg-white border border-amber-200 hover:bg-amber-50 rounded-lg cursor-pointer disabled:opacity-50"
-                >
-                  {busyScope === 'catalog' ? 'Loading...' : 'Load Clean Catalog (0 Stock)'}
-                </button>
-                <button
-                  type="button"
-                  disabled={busyScope !== null || totalOperationalRecords === 0}
-                  onClick={() =>
-                    setPendingWipe({
-                      scope: 'all_test_data',
-                      titleEn: 'Wipe All Operational Test Data',
-                      titleAm: 'ሁሉንም የሙከራ ዳታ አጥፋ',
-                      detailEn: `This will permanently delete all ${totalOperationalRecords} operational records. User login accounts remain intact.`,
-                      detailAm: `ይህ ሁሉንም ${totalOperationalRecords} የሙከራ መዝገቦችን በቋሚነት ያጠፋል።`,
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-700 hover:bg-rose-800 rounded-lg cursor-pointer disabled:opacity-45"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete All Test Data ({totalOperationalRecords})</span>
-                </button>
-              </div>
+
+              {permissions.canCleanTestData && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                  <div className="text-xs space-y-1">
+                    <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <Database className="w-4 h-4 text-[#D97706]" />
+                      <span>
+                        {language === 'am'
+                          ? 'የሙከራ ዳታ ማጽጃ እና ካታሎግ መጫኛ'
+                          : 'Pre-Launch Test Data Cleanup & Catalog Sync'}
+                      </span>
+                    </div>
+                    <p className="text-slate-600">
+                      {totalOperationalRecords} operational records currently stored. Staff user logins
+                      stay preserved.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyScope !== null}
+                      onClick={handleLoadCleanCatalog}
+                      className="px-3.5 py-2 text-xs font-bold text-slate-800 bg-white border border-amber-200 hover:bg-amber-50 rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      {busyScope === 'catalog' ? 'Loading...' : 'Load Clean Catalog (0 Stock)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyScope !== null || totalOperationalRecords === 0}
+                      onClick={() =>
+                        setPendingWipe({
+                          scope: 'all_test_data',
+                          titleEn: 'Wipe All Operational Test Data',
+                          titleAm: 'ሁሉንም የሙከራ ዳታ አጥፋ',
+                          detailEn: `This will permanently delete all ${totalOperationalRecords} operational records. User login accounts remain intact.`,
+                          detailAm: `ይህ ሁሉንም ${totalOperationalRecords} የሙከራ መዝገቦችን በቋሚነት ያጠፋል።`,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-700 hover:bg-rose-800 rounded-lg cursor-pointer disabled:opacity-45"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete All Test Data ({totalOperationalRecords})</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2383,6 +3028,50 @@ export const AuditModule: React.FC = () => {
                   className="px-3 py-2 border border-slate-300 rounded-lg font-mono"
                 />
               </div>
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-600">
+                  {language === 'am' ? 'ልዩ ሞጁል ፍቃድ (አማራጭ)' : 'Custom User Modules (Optional)'}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      'owner_manager',
+                      'cashier',
+                      'store',
+                      'bar',
+                      'kitchen',
+                      'finance',
+                      'audit',
+                    ] as AppModule[]
+                  ).map((mod) => {
+                    const checked = uCustomModules.includes(mod);
+                    return (
+                      <label
+                        key={mod}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer ${
+                          checked
+                            ? 'bg-amber-50 border-[#D97706] text-amber-900 font-semibold'
+                            : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setUCustomModules((prev) =>
+                              prev.includes(mod)
+                                ? prev.filter((m) => m !== mod)
+                                : [...prev, mod]
+                            )
+                          }
+                          className="rounded border-slate-300 text-[#D97706]"
+                        />
+                        <span>{mod}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
               <label className="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
@@ -2402,7 +3091,8 @@ export const AuditModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
+                  disabled={busyKey !== null}
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {t.common.save}
                 </button>
@@ -2434,17 +3124,19 @@ export const AuditModule: React.FC = () => {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                const res = unlockDay(unlockTargetDate, unlockReason);
-                setStatusMessage({
-                  ok: res.ok,
-                  text: res.ok
-                    ? `Unlocked ${unlockTargetDate} — reason logged to Audit Trail.`
-                    : res.error ?? 'Failed to unlock day.',
+                runLocked(`unlock-${unlockTargetDate}`, () => {
+                  const res = unlockDay(unlockTargetDate, unlockReason);
+                  setStatusMessage({
+                    ok: res.ok,
+                    text: res.ok
+                      ? `Unlocked ${unlockTargetDate} — reason logged to Audit Trail.`
+                      : res.error ?? 'Failed to unlock day.',
+                  });
+                  if (res.ok) {
+                    setUnlockTargetDate(null);
+                    setUnlockReason('');
+                  }
                 });
-                if (res.ok) {
-                  setUnlockTargetDate(null);
-                  setUnlockReason('');
-                }
               }}
               className="space-y-3 text-xs"
             >
@@ -2471,7 +3163,8 @@ export const AuditModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
+                  disabled={busyKey !== null}
+                  className="px-4 py-2 bg-[#D97706] hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer"
                 >
                   {language === 'am' ? 'ቀኑን ክፈት' : 'Confirm Unlock'}
                 </button>
