@@ -222,6 +222,139 @@ export const CashierModule: React.FC = () => {
     };
   }, [db.employees, db.users, db.bonoHandoverEntries, activeUser.id, activeUser.role]);
 
+  const reconciliation = useMemo(() => {
+    const entries = db.bonoHandoverEntries ?? [];
+    const scopeCashierId = activeUser.role === 'cashier' ? activeUser.id : '';
+    const scopedWaiterEntries = entries.filter(
+      (entry) =>
+        entry.date === todayISO &&
+        (!scopeCashierId || entry.cashierId === scopeCashierId) &&
+        (entry.eventType === 'settlement' ||
+          entry.eventType === 'replenish_cash' ||
+          entry.eventType === 'replenish_transfer_credit') &&
+        Boolean(entry.transactionId)
+    );
+    const transactionsById = new Map(db.transactions.map((transaction) => [transaction.id, transaction]));
+    const approvedWaiterEntries = scopedWaiterEntries.filter((entry) => {
+      const transaction = transactionsById.get(entry.transactionId ?? '');
+      return (
+        transaction?.date === todayISO &&
+        transaction.type === 'income' &&
+        transaction.status === 'Approved'
+      );
+    });
+    const pendingWaiterReferenceEntries = approvedWaiterEntries.filter((entry) => {
+      const transaction = transactionsById.get(entry.transactionId ?? '');
+      return (
+        entry.eventType === 'replenish_transfer_credit' &&
+        !transaction?.isCredit &&
+        !entry.creditParty &&
+        !entry.voucherRef?.trim()
+      );
+    });
+    const pendingWaiterReferenceIds = new Set(
+      pendingWaiterReferenceEntries.map((entry) => entry.transactionId)
+    );
+    const approvedWaiterTransactionIds = new Set(
+      approvedWaiterEntries
+        .filter((entry) => !pendingWaiterReferenceIds.has(entry.transactionId))
+        .map((entry) => entry.transactionId as string)
+    );
+    const waiterTransactions = db.transactions.filter(
+      (transaction) => approvedWaiterTransactionIds.has(transaction.id)
+    );
+    const pendingWaiterReferenceValue = pendingWaiterReferenceEntries.reduce(
+      (sum, entry) => sum + (transactionsById.get(entry.transactionId ?? '')?.amount ?? 0),
+      0
+    );
+    const collected = waiterTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
+    const collectedCash = waiterTransactions
+      .filter((transaction) => transaction.paymentMethod === 'Cash' && !transaction.isCredit)
+      .reduce((sum, transaction) => sum + transaction.amount, 0);
+    const collectedDigital = waiterTransactions
+      .filter((transaction) => transaction.paymentMethod !== 'Cash' && !transaction.isCredit)
+      .reduce((sum, transaction) => sum + transaction.amount, 0);
+    const collectedCredit = waiterTransactions
+      .filter((transaction) => transaction.isCredit)
+      .reduce((sum, transaction) => sum + transaction.amount, 0);
+
+    const barReported = db.barSales
+      .filter(
+        (sale) =>
+          sale.date === todayISO &&
+          !sale.voided &&
+          sale.cashierStatus === 'Synced with Cashier'
+      )
+      .reduce((sum, sale) => sum + sale.totalAmount, 0);
+    const kitchenReported = db.kitchenBonos
+      .filter(
+        (bono) =>
+          bono.date === todayISO &&
+          !bono.voided &&
+          bono.cashierStatus === 'Synced with Cashier'
+      )
+      .reduce((sum, bono) => sum + bono.totalAmount, 0);
+    const pendingBonoSales = [
+      ...db.barSales.filter(
+        (sale) =>
+          sale.date === todayISO &&
+          !sale.voided &&
+          sale.cashierStatus !== 'Synced with Cashier' &&
+          sale.cashierStatus !== 'Voided'
+      ),
+      ...db.kitchenBonos.filter(
+        (bono) =>
+          bono.date === todayISO &&
+          !bono.voided &&
+          bono.cashierStatus !== 'Synced with Cashier' &&
+          bono.cashierStatus !== 'Voided'
+      ),
+    ];
+
+    const activeWaiters = resolveActiveWaiters(db.employees, db.users);
+    const openFloats = activeWaiters.reduce((total, waiter) => {
+      const stock = computeWaiterBonoStockByDenom(entries, scopeCashierId, waiter.id);
+      return (
+        total +
+        Array.from(stock.entries()).reduce((value, [denomination, quantity]) => value + denomination * quantity, 0)
+      );
+    }, 0);
+    const unsettledBills = db.bills.filter(
+      (bill) => bill.status === 'Open' || bill.status === 'Bill Requested'
+    );
+    const reported = barReported + kitchenReported;
+
+    return {
+      collected,
+      collectedCash,
+      collectedDigital,
+      collectedCredit,
+      barReported,
+      kitchenReported,
+      variance: collected - reported,
+      pendingWaiterReferenceCount: pendingWaiterReferenceEntries.length,
+      pendingWaiterReferenceValue,
+      openWaiterCount: openGateStatus.unsettledWaiters.length,
+      openFloats,
+      unsettledBillCount: unsettledBills.length,
+      unsettledBillValue: unsettledBills.reduce((sum, bill) => sum + bill.totalAmount, 0),
+      pendingBonoCount: pendingBonoSales.length,
+      pendingBonoValue: pendingBonoSales.reduce((sum, bono) => sum + bono.totalAmount, 0),
+    };
+  }, [
+    db.bonoHandoverEntries,
+    db.transactions,
+    db.barSales,
+    db.kitchenBonos,
+    db.bills,
+    db.employees,
+    db.users,
+    activeUser.id,
+    activeUser.role,
+    todayISO,
+    openGateStatus.unsettledWaiters,
+  ]);
+
   const expDuplicateRef = useMemo(
     () =>
       entryMode === 'expense'
@@ -601,6 +734,109 @@ export const CashierModule: React.FC = () => {
           </button>
         </div>
       )}
+
+      <section
+        aria-labelledby="cashier-live-reconciliation"
+        className="rounded-xl border border-amber-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-5"
+      >
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-amber-100 pb-3">
+          <div>
+            <h2 id="cashier-live-reconciliation" className="text-sm font-bold text-slate-900">
+              {language === 'am' ? 'የካሸር የቀጥታ ሚዛን' : 'Cashier Live Reconciliation'}
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              {language === 'am'
+                ? 'በማስረከብ የተረጋገጡ ገቢዎች ብቻ ይቆጠራሉ። ያልተጠናቀቁ ሰብሳቢዎች ከልዩነት ተለይተው ይታያሉ።'
+                : 'Only approved waiter collections and cashier-synced bono sales are counted. Pending collections stay separate from variance.'}
+            </p>
+          </div>
+          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-900">
+            {formatDisplayDate(todayISO, calendarMode, language)}
+          </span>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+            <p className="text-xs font-semibold leading-5 text-slate-700">
+              Collected Money from Waiters (Cash + Verified Bank/Telebirr Ref + Approved Credit Vouchers)
+            </p>
+            <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">
+              {formatETB(reconciliation.collected)}
+            </p>
+            <p className="mt-1 text-[11px] leading-4 text-slate-500">
+              Cash {formatETB(reconciliation.collectedCash)} · Verified transfer refs{' '}
+              {formatETB(reconciliation.collectedDigital)} · Credit vouchers{' '}
+              {formatETB(reconciliation.collectedCredit)}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3.5">
+            <p className="text-xs font-semibold leading-5 text-amber-950">
+              Bar Bono Value Reported (Deduction from Bar Shelf)
+            </p>
+            <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">
+              {formatETB(reconciliation.barReported)}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-600">Synced Bar bono sales · stock deduction stays Bar-only</p>
+          </div>
+
+          <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3.5">
+            <p className="text-xs font-semibold leading-5 text-amber-950">
+              Kitchen &amp; Jebena Buna Bono Value Reported
+            </p>
+            <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">
+              {formatETB(reconciliation.kitchenReported)}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-600">Synced Kitchen / Buna sales · deducted from their own stock</p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+            <p className="text-xs font-semibold leading-5 text-slate-700">
+              Open / Pending Waiter Floats &amp; Unsettled Table Orders
+            </p>
+            <div className="mt-2 flex items-center justify-between gap-3 text-xs">
+              <span className="text-slate-600">Open waiter floats ({reconciliation.openWaiterCount})</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {formatETB(reconciliation.openFloats)}
+              </span>
+            </div>
+            <div className="mt-1 flex items-center justify-between gap-3 text-xs">
+              <span className="text-slate-600">Unsettled table orders ({reconciliation.unsettledBillCount})</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {formatETB(reconciliation.unsettledBillValue)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-3 ${
+            Math.abs(reconciliation.variance) < 0.01
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+              : 'border-rose-200 bg-rose-50 text-rose-950'
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          <div>
+            <p className="text-xs font-bold">
+              {Math.abs(reconciliation.variance) < 0.01
+                ? 'Match: waiter collections equal reported Bar + Kitchen/Buna bonos'
+                : `Variance: ${formatETB(reconciliation.variance)} (waiter collections − reported bonos)`}
+            </p>
+            <p className="mt-1 text-[11px] opacity-80">
+              {reconciliation.pendingBonoCount} bono submission(s) pending Cashier sync ·{' '}
+              {formatETB(reconciliation.pendingBonoValue)} not included in reported totals.{' '}
+              {reconciliation.pendingWaiterReferenceCount} waiter transfer(s) missing a reference ·{' '}
+              {formatETB(reconciliation.pendingWaiterReferenceValue)} excluded from collections. Open floats and table orders are tracked above, not treated as discrepancies.
+            </p>
+          </div>
+          <span className="font-mono text-sm font-bold tabular-nums">
+            {formatETB(reconciliation.collected)} /{' '}
+            {formatETB(reconciliation.barReported + reconciliation.kitchenReported)}
+          </span>
+        </div>
+      </section>
 
       {currentTask === '__summary__' && (
         <div className="bg-white border border-amber-200 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
