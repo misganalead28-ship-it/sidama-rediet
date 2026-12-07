@@ -279,9 +279,20 @@ export const BonoHandoverPanel: React.FC<{ mode: PanelMode; section?: PanelSecti
               return sum + (entry.collectedCash ?? 0);
             }
             return sum;
-          }, 0)
+          }, 0) +
+          db.barSales
+            .filter(
+              (sale) =>
+                sale.date === today &&
+                sale.cashierStatus === 'Synced with Cashier' &&
+                sale.syncedBy === activeUser.name &&
+                sale.paymentMethod === 'Cash' &&
+                !sale.isCredit &&
+                !sale.voided
+            )
+            .reduce((sum, sale) => sum + sale.totalAmount, 0)
       ),
-    [cashierEntries, today]
+    [activeUser.name, cashierEntries, db.barSales, today]
   );
 
   // Live Waiter Float Accountability summaries for today
